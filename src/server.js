@@ -98,7 +98,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   let service;
   const gate = deps.gate || createGate({
     cfg, registry, log: deps.log || console,
-    wantsBadge: (app) => billing.enabled() && limits.forApp(app).kind === 'plan' && !!limits.forApp(app).badge,
+    wantsBadge: (app) => billing.enabled() && !!limits.forApp(app).badge,
     hooks: {
       seen: (app) => limits.seen(app),
       over: (app) => billing.enabled() && limits.overRequests(app),

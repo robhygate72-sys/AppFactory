@@ -63,7 +63,7 @@ export function createBadge({ cfg, registry, limits, address = (app) => ({ host:
     return app?.coolifyUuid ? app : null;
   }
 
-  const wants = (app) => { const l = limits?.forApp(app); return l?.kind === 'plan' && !!l.badge; };
+  const wants = (app) => !!limits?.forApp(app).badge;
 
   // Answers a page request for an app by fetching it from the app and adding the line.
   async function proxy(req, res, app) {

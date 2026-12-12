@@ -42,8 +42,9 @@ export const BUILTIN = {
 };
 // A plan in PLANS with any other name: Pro's allowances, and the app count from PLANS.
 const GENERIC = { ...BUILTIN.pro, apps: null };
-// Not on a plan (invited, or an admin): nothing here limits them.
-const UNLIMITED = Object.fromEntries(FIELDS.map((f) => [f.key, f.kind === 'bool' ? f.key !== 'badge' : null]));
+// Not on a plan (invited, or an admin): nothing here limits them. Their apps still show
+// the "Built with" line: every app does, unless its owner's plan turns it off.
+const UNLIMITED = Object.fromEntries(FIELDS.map((f) => [f.key, f.kind === 'bool' ? true : null]));
 UNLIMITED.priority = 5;
 
 // Reads one field from a form or a JSON setting. Returns undefined for "not given / bad".
@@ -144,7 +145,7 @@ export function createLimits({ cfg, billing, registry, log = console, now = () =
     if (invited || !billing?.enabled?.()) return { plan: null, kind: 'invited', ...UNLIMITED, apps: cfg.maxAppsPerUser, memoryMb: mbOf(cfg.appMemoryLimit) };
     if (paid) return { kind: 'plan', ...ofPlan(paid.id) };
     // No live plan: nothing new may be made.
-    return { ...ofPlan('starter'), plan: null, kind: 'none', apps: 0, badge: false };
+    return { ...ofPlan('starter'), plan: null, kind: 'none', apps: 0, badge: true };
   }
   const forApp = (app) => forEmail(app.createdBy);
 

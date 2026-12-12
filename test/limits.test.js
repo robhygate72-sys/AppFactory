@@ -46,7 +46,8 @@ test('limits: Starter is 2 apps with the line, Pro is 5 without; admins and invi
   assert.equal(limits.forEmail('rob@gmail.com').kind, 'admin');
   assert.equal(limits.forEmail('rob@gmail.com').apps, null);
   assert.equal(limits.forEmail('friend@gmail.com').kind, 'invited');
-  assert.equal(limits.forEmail('friend@gmail.com').badge, false);
+  assert.equal(limits.forEmail('friend@gmail.com').badge, true, 'every app shows the line unless the plan turns it off');
+  assert.equal(limits.forEmail('rob@gmail.com').badge, true);
   assert.equal(limits.forEmail('nobody@x.com').apps, 0, 'no plan: nothing new');
 
   // An admin's change wins, survives a restart, and bad values are refused.
@@ -235,7 +236,7 @@ test('service checks: a plan that ended pauses apps after the grace period and a
   assert.equal(apps.recent.suspended, undefined, 'ended 2 days ago: still inside the 7 days');
   assert.equal(apps.staff.suspended, undefined, 'invited people are never paused');
   assert.ok(did.includes('route data'), 'the Starter app gets its "Built with" route');
-  assert.equal(did.includes('route staff'), false);
+  assert.ok(did.includes('route staff'), 'apps of people not on a plan show the line too');
   assert.ok(did.includes('readonly app_data true'), '150 MB in a 100 MB allowance: read-only');
   assert.ok(apps.data.quota.storageOver);
   assert.equal(apps.data.usage.repoKb, 2048);
