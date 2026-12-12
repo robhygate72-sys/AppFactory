@@ -57,7 +57,7 @@ export function createCoolify(cfg) {
     listServers: () => api('GET', '/servers'),
     listGithubApps: () => api('GET', '/github-apps'),
 
-    async createApp({ name, description, repoFullName, deployNow = true }) {
+    async createApp({ name, description, repoFullName, deployNow = true, limits = null }) {
       const t = await resolveTargets();
       return api('POST', '/applications/private-github-app', {
         project_uuid: t.projectUuid,
@@ -79,7 +79,7 @@ export function createCoolify(cfg) {
         health_check_enabled: true, // Coolify checks /health inside the container
         health_check_path: '/health',
         health_check_port: cfg.appPort,
-        ...(cfg.appMemoryLimit ? { limits_memory: cfg.appMemoryLimit } : {}),
+        ...(limits ? limits : cfg.appMemoryLimit ? { limits_memory: cfg.appMemoryLimit } : {}),
         tags: ['app-factory'],
         instant_deploy: deployNow,
       });
@@ -121,6 +121,17 @@ export function createCoolify(cfg) {
     getDeployment: (deploymentUuid) => api('GET', `/deployments/${deploymentUuid}`),
     listBackups: (databaseUuid) => api('GET', `/databases/${databaseUuid}/backups`),
     listDeployments: (uuid) => api('GET', `/deployments/applications/${uuid}?skip=0&take=5`),
+    // Stops the app's container (its code, settings and database are kept).
+    stopApp: (uuid) => api('POST', `/applications/${uuid}/stop`),
+    // Stops a build that is still running. Older Coolify versions have no such call.
+    async cancelDeployment(deploymentUuid) {
+      try {
+        return await api('POST', `/deployments/${deploymentUuid}/cancel`);
+      } catch (e) {
+        if (e.status === 404 || e.status === 405) return null;
+        throw e;
+      }
+    },
     redeploy: (uuid) => api('POST', `/applications/${uuid}/start?force=false`),
     deleteApp: (uuid) => api('DELETE', `/applications/${uuid}?delete_volumes=true&docker_cleanup=true`),
   };

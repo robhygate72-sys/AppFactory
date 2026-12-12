@@ -47,7 +47,7 @@ function appBrief(app, cfg) {
     : '';
   return `# ${app.name}
 
-This file was written by ${org} App Factory when the app was created. Claude: read it with CLAUDE.md before you start.
+This file was written by ${org} App Factory when the app was created. Whichever AI is building this app (Claude, ChatGPT from OpenAI, or another): read it with CLAUDE.md before you start.
 
 | | |
 |---|---|
@@ -83,6 +83,12 @@ Claude's servers, and other machines, can't do a Google sign-in, so an MCP conne
 - Requests to an open path arrive with no sign-in and with \`X-Auth-Email\` empty. Your code must check their credentials itself (for an MCP connector, an OAuth bearer token) and answer 401 with a \`WWW-Authenticate\` header when they are missing or wrong.
 - App Factory checks this on every deploy it runs: an open path (other than \`/.well-known\`) that answers a request with no credentials with a success is closed again.
 - Keep pages a person opens in a browser, such as an OAuth \`/authorize\` screen, on paths that are not open. They then stay behind sign-in and get \`X-Auth-Email\`.
+
+## Limits, and the "Built with" line
+
+The app runs with the memory, processor time, database space and builds a day that its owner's plan gives it (through the App Factory connector, \`get_app\` lists them as \`plan_limits\`). Keep it light: a small server, no large files in the repo, no data kept in memory that belongs in the database. An app that uses more memory than its plan allows is restarted.
+
+On some plans App Factory adds one small grey line, "Built with ...", at the very top of every page. It is added outside this code, on the way to the browser, so nothing here can remove it. Don't hide it or cover it: leave the top of the page in normal flow.
 
 ## How it ships
 
@@ -176,6 +182,8 @@ export function createProvisioner({
   registry,
   gate,
   guidance = null,
+  limits = null,
+  queue = null,
   log = console,
   checkInternal = makeInternalCheck(cfg),
   checkGate = makeGateCheck(cfg),
@@ -187,6 +195,38 @@ export function createProvisioner({
   now = () => Date.now(),
 }) {
   const running = new Set();
+
+  // The memory and CPU the app's plan gives it, as Coolify takes them. Null for people who
+  // aren't on a plan: their apps keep APP_MEMORY_LIMIT, as before.
+  function containerLimits(app) {
+    const l = limits?.forApp(app);
+    if (!l || l.kind !== 'plan' || !l.memoryMb) return null;
+    return { limits_memory: `${l.memoryMb}m`, limits_memory_swap: `${l.memoryMb}m`, ...(l.cpus ? { limits_cpus: String(l.cpus) } : {}) };
+  }
+  const limitsRecord = (app, want) => ({ sig: JSON.stringify(want), memoryMb: limits.forApp(app).memoryMb, cpus: limits.forApp(app).cpus || null, at: new Date(now()).toISOString() });
+  // How long this app's build may run.
+  const buildLimitMs = (app) => {
+    const l = limits?.forApp(app);
+    return l?.kind === 'plan' && l.buildMinutes ? l.buildMinutes * 60000 : buildTimeoutMs;
+  };
+
+  // Wait for a free build slot. Returns the function that gives the slot back.
+  async function buildSlot(app, save) {
+    if (!queue) return () => {};
+    let mine = true;
+    const release = await queue.acquire({
+      slug: app.slug,
+      priority: limits?.forApp(app).priority ?? 0,
+      onWait({ ahead, held }) {
+        if (!mine) return;
+        app.status = 'queued';
+        app.checkNote = held ? `Waiting to build: ${held}` : ahead ? `Waiting to build: ${ahead} ahead in the queue` : null;
+        save().catch(() => {});
+      },
+    });
+    mine = false;
+    return release;
+  }
 
   // Wait for the newest Coolify deployment to finish. Starts one if none appears, or if asked to.
   async function waitForBuild(app, save, { forceStart }) {
@@ -201,6 +241,7 @@ export function createProvisioner({
     };
     const start = async () => {
       const r = await coolify.redeploy(app.coolifyUuid);
+      await limits?.countBuild(app);
       app.deploymentUuid = r?.deployment_uuid || null;
       app.buildStartedAt = new Date(now()).toISOString();
       await save();
@@ -208,6 +249,7 @@ export function createProvisioner({
 
     if (forceStart) await start();
     const began = now();
+    const limitMs = buildLimitMs(app);
     let startedOurselves = forceStart;
     for (;;) {
       const mine = await current();
@@ -226,8 +268,11 @@ export function createProvisioner({
         await start();
         startedOurselves = true;
       }
-      if (now() - began > buildTimeoutMs) {
-        throw new Error(`The build was still running after ${Math.round(buildTimeoutMs / 60000)} minutes. Check Deployments in Coolify, then tap Retry.`);
+      if (now() - began > limitMs) {
+        // Stop it, so a stuck build doesn't hold the server's memory (or the queue).
+        if (app.deploymentUuid) await coolify.cancelDeployment?.(app.deploymentUuid).catch(() => {});
+        app.needsRebuild = true;
+        throw new Error(`The build was still running after ${Math.round(limitMs / 60000)} minutes${limits?.forApp(app).kind === 'plan' ? ', the longest this plan allows,' : ''} and was stopped. Check the build log, then tap Retry.`);
       }
       await sleep(pollMs);
     }
@@ -298,6 +343,16 @@ export function createProvisioner({
     }
     await gate.writeRoute(app);
     const info = await coolify.getApp(app.coolifyUuid);
+    // The plan's memory and CPU, set again whenever the plan (or its limits) has changed.
+    const want = containerLimits(app);
+    if (want && app.limits?.sig !== JSON.stringify(want)) {
+      const same = String(info?.limits_memory || '') === want.limits_memory && (!want.limits_cpus || String(info?.limits_cpus || '') === want.limits_cpus);
+      if (!same) {
+        await coolify.updateApp(app.coolifyUuid, want);
+        rebuild = true;
+      }
+      app.limits = limitsRecord(app, want);
+    }
     if (String(info?.fqdn || '').trim()) {
       log.info?.(`[gate] ${app.slug} had a public Coolify address (${info.fqdn}); removing it`);
       await coolify.clearDomains(app.coolifyUuid);
@@ -314,8 +369,10 @@ export function createProvisioner({
     return rebuild;
   }
 
-  async function run(app, { rebuild = false } = {}) {
+  async function run(app, { rebuild = false, resume: resuming = false } = {}) {
     if (running.has(app.slug)) return app;
+    // A paused app (its owner's plan ended) stays stopped until the plan is back.
+    if (app.suspended && !resuming) return app;
     running.add(app.slug);
     const owner = cfg.githubOwner;
     const save = () => registry.put(app);
@@ -370,7 +427,9 @@ export function createProvisioner({
           description: `${app.name} (by ${app.createdBy}, App Factory)`,
           repoFullName: `${owner}/${app.repo}`,
           deployNow: false,
+          limits: containerLimits(app),
         });
+        if (containerLimits(app)) app.limits = limitsRecord(app, containerLimits(app));
         app.coolifyUuid = created.uuid;
         app.deploymentUuid = null;
         app.steps.coolify = true;
@@ -388,14 +447,21 @@ export function createProvisioner({
       if (await secure(app, save)) forceStart = true;
 
       if (forceStart || !app.steps.built) {
-        app.status = 'building';
-        app.steps.built = false;
-        app.steps.healthy = false;
-        await save();
-        await waitForBuild(app, save, { forceStart });
-        app.needsRebuild = false;
-        app.steps.built = true;
-        await save();
+        // One build at a time (MAX_CONCURRENT_BUILDS): the rest wait their turn.
+        const release = await buildSlot(app, save);
+        try {
+          app.status = 'building';
+          app.checkNote = null;
+          app.steps.built = false;
+          app.steps.healthy = false;
+          await save();
+          await waitForBuild(app, save, { forceStart });
+          app.needsRebuild = false;
+          app.steps.built = true;
+          await save();
+        } finally {
+          release();
+        }
       }
 
       app.status = 'checking';
@@ -455,5 +521,11 @@ export function createProvisioner({
     };
   }
 
-  return { run, resume, newApp, isRunning: (slug) => running.has(slug), checkOpen };
+  // Do the app's memory and CPU in Coolify still match its owner's plan?
+  const limitsDrift = (app) => {
+    const want = containerLimits(app);
+    return !!want && app.limits?.sig !== JSON.stringify(want);
+  };
+
+  return { run, resume, newApp, isRunning: (slug) => running.has(slug), checkOpen, limitsDrift };
 }

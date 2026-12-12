@@ -1559,7 +1559,7 @@ test('through the connector a person can do only what they could do on the websi
   const me = await signIn({ email: 'eve@ewater.services', hd: 'ewater.services' });
   const home = await (await fetch(factoryUrl, { headers: { cookie: me.cookie } })).text();
   assert.match(home, new RegExp(`<code[^>]*>${factoryUrl}/mcp</code>`));
-  assert.match(home, /Claude connected[\s\S]*<b>Test AI<\/b>/);
+  assert.match(home, /AI connected[\s\S]*<b>Test AI<\/b>/);
   const off = await fetch(`${factoryUrl}/connector/disconnect`, { method: 'POST', headers: { cookie: me.cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ csrf: csrfFrom(home) }) });
   assert.match(await off.text(), /disconnected/);
   assert.equal((await rpc(E, 'tools/list')).status, 401, 'the token stops working straight away');

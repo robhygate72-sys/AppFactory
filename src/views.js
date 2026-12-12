@@ -70,6 +70,9 @@ footer{max-width:920px;margin:0 auto;padding:0 16px 24px;color:var(--muted);font
 .sets>details[open]>summary{font-weight:600;background:#f7fafc}.sets>details[open]{padding-bottom:14px}.sets>details>:not(summary){margin-left:14px;margin-right:14px}.sets .danger-row>summary{color:var(--bad)}
 .more{margin-top:12px;font-size:13px;color:var(--muted);display:flex;gap:6px 14px;flex-wrap:wrap;align-items:center}.more form{margin:0}.more button{background:none;border:0;padding:0;color:var(--brand);font-size:13px;font-weight:400;text-decoration:underline}
 .offer{display:flex;gap:10px;align-items:center;border-top:1px solid var(--line);padding:10px 0}.offer:first-of-type{border-top:0}.offer .sp{flex:1}
+.share{display:inline-block;margin:0;position:relative}.share>summary{list-style:none}.share>summary::-webkit-details-marker{display:none}
+.share-panel{margin-top:8px;padding:12px;border:1px solid var(--line);border-radius:10px;background:#fff;max-width:440px}.share-panel .links{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}.share-panel input{font-size:13px;padding:7px 10px}
+.bar{height:8px;border-radius:99px;background:#eef3f6;overflow:hidden;min-width:80px}.bar>i{display:block;height:100%;background:var(--brand)}.bar.hot>i{background:var(--bad)}
 @media (max-width:600px){.app-body{grid-template-columns:1fr}.app-body>div:last-child{order:-1;text-align:left;display:flex;gap:8px;flex-wrap:wrap;align-items:center}.app-body>div:last-child form{margin-top:0!important}.apps-bar input{width:100%}.editor{flex-direction:column;align-items:flex-start}.editor-actions{gap:14px}}
 `;
 
@@ -93,11 +96,21 @@ export function noAccessPage({ app, email, factoryUrl }) {
 <p class="meta"><a href="/_af/logout">Sign in as someone else</a></p></div></main></body></html>`;
 }
 
+// Shown on an app's own address while it is paused because its owner's plan has ended.
+export function pausedPage({ app, factoryUrl }) {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>Paused · ${esc(app.name)}</title><style>${css}</style></head><body><main>
+<div class="center card"><h1>${esc(app.name)} is paused</h1>
+<p class="lead">This app isn't running at the moment. Nothing has been lost.</p>
+<p>If it's yours, choose a plan and it starts again within a few minutes.</p>
+<p style="margin-top:16px"><a class="btn" href="${esc(factoryUrl)}/">Go to App Factory</a></p></div></main></body></html>`;
+}
+
 export function loginPage({ cfg, error }) {
   return layout({
     title: 'Sign in',
     body: `<div class="center card"><h1>App Factory</h1>
-<p class="lead">Spin up an ${esc(BRAND)} app on its own web address, with a GitHub repo Claude can build it in.</p>
+<p class="lead">Spin up an ${esc(BRAND)} app on its own web address, and build it by talking to your AI: Claude, or ChatGPT from OpenAI.</p>
 ${error ? `<div class="err">${esc(error)}</div>` : ''}
 <a class="btn" href="/auth/login">Sign in with Google</a>
 <p class="meta" style="margin-top:14px">For ${esc(whoMaySignIn(cfg))}${cfg.allowedEmails.length ? '' : ' accounts'}.</p></div>`,
@@ -105,6 +118,8 @@ ${error ? `<div class="err">${esc(error)}</div>` : ''}
 }
 
 function statusPill(app, live) {
+  if (app.suspended) return '<span class="pill bad">Paused</span>';
+  if (app.status === 'queued' && app.coolifyUuid) return '<span class="pill warn">Queued…</span>';
   if (app.status === 'failed') return `<span class="pill bad">${app.steps?.coolify ? 'Not live' : 'Setup failed'}</span>`;
   if (app.status === 'building') return '<span class="pill warn">Building…</span>';
   if (app.status === 'checking') return '<span class="pill warn">Checking…</span>';
@@ -127,7 +142,7 @@ const BUILDING_LINES = [
   (n) => `Somewhere a server is working hard so you don't have to. ${n} is nearly built.`,
   (n) => `Giving ${n} its own address on the web. Soon you can send people the link.`,
   (n) => `Pressure-testing the joints. ${n} only goes live once nothing leaks.`,
-  (n) => `Not long now. Start thinking about the first thing you'll ask Claude to add to ${n}.`,
+  (n) => `Not long now. Start thinking about the first thing you'll ask your AI to add to ${n}.`,
 ];
 
 // One line saying where setup has got to, while it's still going.
@@ -135,7 +150,7 @@ export function progress(app, now = Date.now()) {
   const name = app.name || 'your app';
   const building = BUILDING_LINES.at(Math.floor(now / 8000) % BUILDING_LINES.length)(name);
   const msg = {
-    queued: `${name} is next in line. Rolling up our sleeves…`,
+    queued: app.checkNote ? `${name} is in the build queue. ${app.checkNote}.` : `${name} is next in line. Rolling up our sleeves…`,
     provisioning: `Breaking ground: giving ${name} a home, a web address and a place to keep its code…`,
     building: `${building} The first build takes a few minutes.`,
     checking: `Built! Turning on the tap to check ${name} flows…${app.checkNote ? ' ' + app.checkNote + '.' : ''}`,
@@ -165,6 +180,52 @@ export function claudeLink(app, { cfg, branch }) {
   const enc = (v) => encodeURIComponent(v).replace(/['()!*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
   return `https://claude.ai/code?prompt=${enc(claudePrompt(app, { cfg, branch }))}&repositories=${encodeURIComponent(`${cfg.githubOwner}/${app.repo}`).replace(/%2F/g, '/')}`;
 }
+
+// "Build it with OpenAI": opens ChatGPT with a first message that tells it to use the App
+// Factory connector (an MCP connector the person adds to ChatGPT once). ChatGPT works on
+// the app through App Factory, so no GitHub account is needed.
+export function connectorPrompt(app, { cfg }) {
+  return [
+    `Use the ${BRAND} App Factory connector to work on my app "${app.name}" (its short name is ${app.slug}). It runs at ${app.url}.`,
+    app.description ? `What it should do: ${app.description}` : 'It has no description yet, so ask me what it should do.',
+    'Start with list_guidance and read every guardrail, then get_app, then read APP.md and CLAUDE.md with read_file. They explain how App Factory apps work and what must not be changed.',
+    'Then tell me in a few plain sentences what you plan to build first, and build it with write_files. Check the build with get_build_status.',
+    `If the connector isn't available, tell me to add it: the steps are under "Build from your AI chat" at ${cfg.publicUrl}`,
+  ].join('\n\n');
+}
+export const openaiLink = (app, { cfg }) => `https://chatgpt.com/?q=${encodeURIComponent(connectorPrompt(app, { cfg }))}`;
+
+// A Share button: on a phone it opens the phone's own share sheet; elsewhere (or with
+// scripts off) it opens a small panel with the link, Copy, and the usual places to post.
+export function shareBox({ url, title, text, note = '', label = 'Share', ghost = true }) {
+  const u = encodeURIComponent(url);
+  const full = encodeURIComponent(`${text} ${url}`);
+  const a = (href, name) => `<a class="btn ghost small" style="padding:5px 10px;font-size:13px" href="${esc(href)}" target="_blank" rel="noopener">${name}</a>`;
+  return `<details class="share" data-url="${esc(url)}" data-title="${esc(title)}" data-text="${esc(text)}"><summary class="btn${ghost ? ' ghost' : ''}">${esc(label)}</summary>
+<div class="share-panel"><input readonly value="${esc(url)}" aria-label="Link to share" onclick="this.select()">
+<div class="links"><button type="button" class="small" data-copy>Copy link</button>
+${a(`https://wa.me/?text=${full}`, 'WhatsApp')}${a(`https://x.com/intent/post?text=${encodeURIComponent(text)}&url=${u}`, 'X')}${a(`https://www.linkedin.com/sharing/share-offsite/?url=${u}`, 'LinkedIn')}${a(`https://www.facebook.com/sharer/sharer.php?u=${u}`, 'Facebook')}${a(`mailto:?subject=${encodeURIComponent(title)}&body=${full}`, 'Email')}</div>
+${note ? `<p class="meta" style="margin:8px 0 0">${note}</p>` : ''}</div></details>`;
+}
+// One script for every Share button on the page.
+export const shareScript = `<script>
+(function(){document.addEventListener('click',function(e){var t=e.target;
+var c=t.closest&&t.closest('[data-copy]');if(c){var d=c.closest('.share'),u=d.getAttribute('data-url');
+var done=function(){c.textContent='Copied';setTimeout(function(){c.textContent='Copy link'},1600)};
+if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(u).then(done,function(){d.querySelector('input').select()})}else{d.querySelector('input').select();try{document.execCommand('copy');done()}catch(x){}}return}
+var s=t.closest&&t.closest('.share>summary');if(s&&navigator.share){var d2=s.parentNode;e.preventDefault();
+navigator.share({title:d2.getAttribute('data-title'),text:d2.getAttribute('data-text'),url:d2.getAttribute('data-url')}).catch(function(x){if(x&&x.name!=='AbortError')d2.open=true})}})})();
+</script>`;
+const siteOf = (cfg) => (cfg.marketingHost ? `https://${cfg.marketingHost}` : cfg.publicUrl);
+function appShare(app, { cfg, refCode }) {
+  const site = `${siteOf(cfg)}/${refCode ? `?ref=${encodeURIComponent(refCode)}` : ''}`;
+  const isPublic = accessModeOf(app) === 'public' && PUBLIC_APPS;
+  const note = isPublic
+    ? 'Anyone with the link can open it.'
+    : `Only people you've added can open this link (they sign in with Google).${PUBLIC_APPS ? ' To let anyone open it, choose <b>Anyone on the web</b> under <b>Who can open it</b>.' : ''}`;
+  return shareBox({ url: app.url, title: app.name, text: `Take a look at ${app.name}. I made it with ${BRAND} by describing it to my AI. Make your own: ${site}`, note });
+}
+const size = (mbs) => (mbs == null ? 'no limit' : mbs >= 1000 ? `${Math.round(mbs / 100) / 10} GB` : `${mbs} MB`);
 
 const editorStatus = (e, cfg) =>
   ({
@@ -327,7 +388,7 @@ export function chatLink(app) {
   return `https://claude.ai/new?q=${encodeURIComponent(msg)}`;
 }
 
-function appCard(app, { user, cfg, live, perms, review, profile, storageReady, connected = false }) {
+function appCard(app, { user, cfg, live, perms, review, profile, storageReady, connected = false, refCode, limitsOf }) {
   const canManage = perms ? perms.canManage(app) : user.isAdmin || app.createdBy === user.email;
   const canEdit = perms ? perms.canEdit(app) : canManage;
   const linked = !!(profile?.verified && profile.githubUser);
@@ -341,6 +402,11 @@ function appCard(app, { user, cfg, live, perms, review, profile, storageReady, c
   const csrf = `<input type="hidden" name="csrf" value="${esc(user.csrf)}">`;
   const ready = app.steps.repo && canEdit;
   const set = ready && app.coolifyUuid;
+  const planLimits = limitsOf ? limitsOf(app) : null;
+  const lim = planLimits?.kind === 'plan' ? planLimits : null;
+  const up = !app.suspended && app.status === 'ready' && mayOpen(app, user);
+  // The same from ChatGPT: App Factory is an MCP connector there too.
+  const openai = !ready ? '' : `<a class="btn" href="${connected ? esc(openaiLink(app, { cfg })) : '#connector'}"${connected ? ' target="_blank" rel="noopener"' : ''}>Build it with OpenAI</a>`;
   // Build with Claude: from the AI chat once it's connected (or straight to the steps to
   // connect it); Claude Code stays on offer for people who have connected GitHub.
   const build = !ready ? ''
@@ -352,6 +418,7 @@ function appCard(app, { user, cfg, live, perms, review, profile, storageReady, c
     ready && cfg.githubOptional && linked ? `<a href="${esc(claudeLink(app, { cfg, branch: myBranch }))}" target="_blank" rel="noopener">Open in Claude Code</a>` : '',
     canEdit && app.coolifyUuid && ['ready', 'failed'].includes(app.status) ? `<form method="post" action="/apps/${esc(app.slug)}/redeploy">${csrf}<button>Redeploy</button></form>` : '',
     `<span>Created ${esc(app.createdAt.slice(0, 10))}</span>`,
+    lim && canManage ? `<span>${esc(lim.plan.replace(/^./, (c) => c.toUpperCase()))}: ${esc(size(lim.memoryMb))} memory${app.database ? ` · database ${app.usage?.dbBytes != null ? `${esc(mb(app.usage.dbBytes))} of ` : ''}${esc(size(lim.storageMb))}` : ''}${lim.badge ? ' · "Built with" line shown (Pro turns it off)' : ''}</span>` : '',
   ].filter(Boolean).join('');
   const rows = [
     app.coolifyUuid && canManage ? accessSection(app, { user, cfg, canManage }) : '',
@@ -366,10 +433,14 @@ function appCard(app, { user, cfg, live, perms, review, profile, storageReady, c
 <div class="app-body">
 ${app.description ? `<div>${esc(app.description)}</div>` : ''}
 ${app.error ? `<div class="err">${esc(app.error)}</div>` : ''}
+${app.suspended ? `<div class="err">Paused since ${when(app.suspended.at)}: ${esc(app.suspended.reason)}. Nothing has been deleted. It starts again within a few minutes of ${app.createdBy === user.email ? 'you choosing a plan' : 'the owner choosing a plan'}.</div>` : ''}
+${app.quota?.storageOver && canEdit ? `<div class="err">This app's database is over its plan's space${lim?.storageMb ? ` (${esc(size(lim.storageMb))})` : ''}, so it can be read but nothing new can be saved. Remove data you no longer need, or move to a bigger plan.</div>` : ''}
 ${progress(app)}
 <div class="acts">
-${app.status === 'ready' && mayOpen(app, user) ? `<a class="btn ghost" href="${esc(app.url)}" target="_blank" rel="noopener">Open app</a>` : ''}
+${up ? `<a class="btn ghost" href="${esc(app.url)}" target="_blank" rel="noopener">Open app</a>` : ''}
 ${build}
+${openai}
+${up ? appShare(app, { cfg, refCode }) : ''}
 ${canEdit && app.status === 'failed' ? `<form method="post" action="/apps/${esc(app.slug)}/retry">${csrf}<button>Retry</button></form>` : ''}
 </div>
 ${app.steps.repo && !canEdit ? `<p class="meta" style="margin-top:8px">To change this app, ask ${esc(app.createdBy)} to add you as an editor.</p>` : ''}
@@ -405,16 +476,16 @@ function connectorBox({ user, connector }) {
   const list = connector.connections || [];
   const address = `<span class="copy"><code id="mcp-url">${esc(connector.url)}</code><button type="button" class="ghost small" onclick="navigator.clipboard&&navigator.clipboard.writeText(document.getElementById('mcp-url').textContent).then(()=>{this.textContent='Copied'})">Copy</button></span>`;
   if (!list.length) {
-    return `<div class="card setup" id="connector"><h3>Connect Claude</h3><span class="meta">Once, about a minute. Then Claude can make and change your apps.</span>
+    return `<div class="card setup" id="connector"><h3>Connect Claude or OpenAI</h3><span class="meta">Once, about a minute. Both connect with an MCP connector: then your AI can make and change your apps.</span>
 <ol class="steps">
-<li><span>In Claude, open <b>Settings → Connectors → Add custom connector</b>.</span></li>
+<li><span><b>Claude:</b> open <b>Settings → Connectors → Add custom connector</b>.<br><b>ChatGPT (OpenAI):</b> open <b>Settings → Apps &amp; Connectors</b>, turn on <b>Developer mode</b> under Advanced settings, then tap <b>Create</b> and choose <b>OAuth</b>.</span></li>
 <li><span>Paste this address: ${address}</span></li>
 <li><span>Sign in with Google and tap <b>Allow</b>.</span></li>
 </ol></div>`;
   }
-  return `<details class="card slim" id="connector"><summary><span class="tick">✓</span> Claude connected<span class="sp"></span><span class="meta">Manage</span></summary><div>
+  return `<details class="card slim" id="connector"><summary><span class="tick">✓</span> AI connected<span class="sp"></span><span class="meta">Manage</span></summary><div>
 ${list.map((c) => `<div class="meta"><b>${esc(c.client)}</b> since ${esc(String(c.since).slice(0, 10))}</div>`).join('')}
-<p class="meta" style="margin:8px 0">Claude acts as you here. To connect another AI tool, add this address as a connector: ${address}</p>
+<p class="meta" style="margin:8px 0">Your AI acts as you here. To connect another one (Claude, ChatGPT from OpenAI, or any tool that takes MCP connectors), add this address as a connector: ${address}</p>
 <form method="post" action="/connector/disconnect"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><button class="ghost small">Disconnect all</button></form></div>
 </details>`;
 }
@@ -446,13 +517,13 @@ export function connectPage({ user, cfg, request, q }) {
   });
 }
 
-export function homePage({ user, cfg, apps, live, error, notice, form = {}, missing = [], profile = {}, waiting = [], perms, reviews = {}, storageReady = false, connector = null, plan = null, upsell = null }) {
+export function homePage({ user, cfg, apps, live, error, notice, form = {}, missing = [], profile = {}, waiting = [], perms, reviews = {}, storageReady = false, connector = null, plan = null, upsell = null, refCode = '', limitsOf = null, allowance = null }) {
   const busy = apps.some((a) => ['queued', 'provisioning', 'building', 'checking'].includes(a.status));
   const mine = apps.filter((a) => a.createdBy === user.email);
   const editing = apps.filter((a) => a.createdBy !== user.email && (a.editors || []).some((e) => e.email === user.email));
   const others = apps.filter((a) => a.createdBy !== user.email && !editing.includes(a));
   const connected = !!connector?.connections?.length;
-  const card = (a) => appCard(a, { user, cfg, live: live[a.slug], perms, review: reviews[a.slug], profile, storageReady, connected });
+  const card = (a) => appCard(a, { user, cfg, live: live[a.slug], perms, review: reviews[a.slug], profile, storageReady, connected, refCode, limitsOf });
   const mayCreate = cfg.githubOptional || (profile.verified && profile.githubUser) || user.isAdmin;
   const planName = plan?.id ? plan.id.charAt(0).toUpperCase() + plan.id.slice(1) : '';
   return layout({
@@ -460,8 +531,8 @@ export function homePage({ user, cfg, apps, live, error, notice, form = {}, miss
     user,
     refresh: busy ? 5 : 0,
     body: `<div class="hello"><h1>Hi ${esc(user.name.split(' ')[0])}</h1><span class="sp"></span>
-${plan ? `<form method="post" action="/billing/portal" class="myplan"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><span>${planName ? `<b>${esc(planName)}</b> plan` : 'No plan'}${plan.max ? ` · ${mine.length} of ${esc(plan.max)} app${plan.max === 1 ? '' : 's'}` : ''}${plan.status === 'past_due' ? ' · <span style="color:var(--bad)">payment failed</span>' : ''}</span><button class="ghost small">Billing</button></form>` : ''}</div>
-${upsell && (editing.length || others.length) ? `<p class="lead">${editing.length ? `You can change ${editing.length === 1 ? esc(editing[0].name) : `${editing.length} apps`} with Claude. ` : ''}${others.length ? 'Apps shared with you are under <b>Shared with you</b>.' : ''}</p>` : ''}
+${plan ? `<form method="post" action="/billing/portal" class="myplan"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><span>${planName ? `<b>${esc(planName)}</b> plan` : 'No plan'}${plan.max ? ` · ${mine.length} of ${esc(plan.max)} app${plan.max === 1 ? '' : 's'}` : ''}${allowance?.buildsPerDay != null ? ` · ${esc(allowance.buildsToday)} of ${esc(allowance.buildsPerDay)} builds today` : ''}${plan.status === 'past_due' ? ' · <span style="color:var(--bad)">payment failed</span>' : ''}</span><button class="ghost small">Billing</button></form>` : ''}</div>
+${upsell && (editing.length || others.length) ? `<p class="lead">${editing.length ? `You can change ${editing.length === 1 ? esc(editing[0].name) : `${editing.length} apps`} with Claude or ChatGPT. ` : ''}${others.length ? 'Apps shared with you are under <b>Shared with you</b>.' : ''}</p>` : ''}
 ${notice ? `<div class="note" style="margin-bottom:14px">${esc(notice)}</div>` : ''}
 ${missing.length ? `<div class="err">App Factory isn't fully set up yet. Missing settings: ${missing.map(esc).join(', ')}.</div>` : ''}
 ${connected ? '' : connectorBox({ user, connector })}
@@ -491,7 +562,7 @@ ${editing.length ? `<h4 class="panel-title" style="color:var(--ink)">Apps you ca
 <section data-panel="others"><h4 class="panel-title" hidden>${upsell ? 'Shared with you' : "Others' apps"}</h4>
 ${others.map(card).join('')}</section>
 <p class="meta" id="none" hidden>No apps match your search.</p>
-<div style="margin-top:22px">${upsell ? upsellCard(upsell, user) : ''}${connected ? connectorBox({ user, connector }) : ''}${cfg.githubOptional ? githubBox({ user, cfg, profile, waiting }) : ''}</div>
+<div style="margin-top:22px">${refCode && mine.length ? `<div class="card" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><div style="flex:1;min-width:200px"><b>Know someone with an app idea?</b></div>${shareBox({ url: `${siteOf(cfg)}/?ref=${encodeURIComponent(refCode)}`, title: BRAND, text: `I'm making web apps just by describing them to my AI, with ${BRAND}. It works with Claude and ChatGPT.`, label: `Share ${BRAND}` })}</div>` : ''}${upsell ? upsellCard(upsell, user) : ''}${connected ? connectorBox({ user, connector }) : ''}${cfg.githubOptional ? githubBox({ user, cfg, profile, waiting }) : ''}</div>
 <script>
 (function(){
 var S=sessionStorage,apps=[].slice.call(document.querySelectorAll('details.app')),tabs=[].slice.call(document.querySelectorAll('.tab')),panels=[].slice.call(document.querySelectorAll('[data-panel]')),q=document.getElementById('q'),none=document.getElementById('none');
@@ -510,7 +581,7 @@ tabs.forEach(function(t){t.addEventListener('click',function(){tab=t.getAttribut
 q.addEventListener('input',render);render();
 if(target&&target.scrollIntoView)target.scrollIntoView();
 })();
-</script>`,
+</script>${shareScript}`,
   });
 }
 
@@ -607,7 +678,7 @@ export function adminPage({ user, cfg, missing, checks }) {
     title: 'Admin',
     user,
     body: `<h1>Setup check</h1><p class="lead">What App Factory can see. Copy UUIDs into its settings in Coolify if more than one is listed.</p>
-<p><a class="btn ghost" href="/admin/guidance">Guardrails and templates</a></p>
+<p><a class="btn ghost" href="/admin/guidance">Guardrails and templates</a> <a class="btn ghost" href="/admin/limits">Plans, limits and capacity</a></p>
 ${missing.length ? `<div class="err">Missing settings: ${missing.map(esc).join(', ')}</div>` : '<div class="note">All required settings are present.</div>'}
 <div class="card"><table>
 ${row('Coolify', checks.coolifyVersion ? `connected, version ${esc(checks.coolifyVersion)}` : `<span class="err">${esc(checks.coolifyError || 'not checked')}</span>`)}
@@ -662,7 +733,7 @@ const planName = (p) => (p.name || p.id).replace(/^./, (c) => c.toUpperCase());
 // For someone added to others' apps but on no plan: what a plan gives them.
 function upsellCard({ plans = [], site = '' }, user) {
   return `<div class="card"><h3 style="margin:0 0 4px;font-size:17px">Make apps of your own</h3>
-<p class="meta" style="margin:0 0 8px">Describe what you need and Claude builds it, live at its own web address.</p>
+<p class="meta" style="margin:0 0 8px">Describe what you need and your AI (Claude or ChatGPT) builds it, live at its own web address.</p>
 ${plans.length
     ? plans.map((p) => `<div class="offer"><div><b>${esc(planName(p))}</b><br><span class="meta">${p.maxApps ? `up to ${esc(p.maxApps)} apps` : ''}</span></div><span class="sp"></span><span><b>${esc(money(p))}</b><span class="meta">${esc(per(p))}</span></span><a class="btn small" style="padding:6px 12px;font-size:14px" href="/billing/start?plan=${encodeURIComponent(p.id)}">Choose</a></div>`).join('')
     : site ? `<a class="btn" href="${esc(site)}">See the plans</a>` : '<p class="meta">Ask an admin if you need to make apps of your own.</p>'}
@@ -676,7 +747,7 @@ function planCards(plans, { action, chosen, cta = 'Choose' }) {
 <h3>${esc(planName(p))}</h3>
 ${p.description ? `<p class="plan-desc">${esc(p.description)}</p>` : ''}
 <div class="price">${money(p) ? `${esc(money(p))}<small>${esc(per(p))}</small>` : '<small>Price shown at checkout</small>'}</div>
-<ul><li>Up to <b>${esc(p.maxApps)}</b> app${p.maxApps === 1 ? '' : 's'}</li><li>Own web address with HTTPS</li><li>Sign-in built in, or public</li><li>Private code repo for each app</li><li>Build from Claude chat or Claude Code</li></ul>
+<ul><li>Up to <b>${esc(p.maxApps)}</b> app${p.maxApps === 1 ? '' : 's'}</li>${p.limits ? `<li><b>${esc(size(p.limits.memoryMb))}</b> memory${p.limits.cpus ? ` and ${esc(p.limits.cpus)} CPU` : ''} for each app</li><li><b>${esc(size(p.limits.storageMb))}</b> database for each app</li>${p.limits.buildsPerDay != null ? `<li>${esc(p.limits.buildsPerDay)} builds a day${p.limits.priority > 0 ? ', first in the build queue' : ''}</li>` : ''}<li>${p.limits.badge ? `A small grey "Built with ${esc(BRAND)}" line at the top of your apps` : '<b>No "Built with" line</b> on your apps'}</li>` : ''}<li>Own web address with HTTPS</li><li>Sign-in built in, or public</li><li>Private code repo for each app</li><li>Build with Claude or ChatGPT (OpenAI), through an MCP connector</li></ul>
 <a class="btn${featured ? '' : ' ghost'}" href="${esc(action(p))}">${esc(cta)} ${esc(planName(p))}</a></div>`;
   }).join('');
 }
@@ -702,14 +773,19 @@ ${plans.length ? `<div class="plans">${planCards(plans, { action: (p) => `/billi
 }
 
 // The sales home page (MARKETING_HOST). Every price on it comes from Stripe.
-export function landingPage({ cfg, plans = [] }) {
+export function landingPage({ cfg, plans = [], ref = '' }) {
   const f = cfg.publicUrl;
+  // Someone who arrived from a share link keeps its code through sign-in and checkout.
+  const r = ref ? `ref=${encodeURIComponent(ref)}` : '';
+  const login = `${f}/auth/login${r ? `?${r}` : ''}`;
+  const pauseDays = cfg.suspendAfterDays > 0 ? cfg.suspendAfterDays : 0;
   const name = esc(cfg.orgName || 'App Factory');
   const icon = cfg.siteIcon ? '/icon.svg' : '';
   const db = !!cfg.databaseAdminUrl;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${name}: describe an app, Claude builds it, it's live</title>
-<meta name="description" content="Turn a sentence into a live web app with its own address, sign-in, code repo and automatic deploys. You describe it; Claude builds it.">
+<title>${name}: describe an app, your AI builds it, it's live</title>
+<meta name="description" content="Turn a sentence into a live web app with its own address, sign-in, code repo and automatic deploys. You describe it; Claude or ChatGPT builds it.">
+<meta property="og:title" content="${name}: describe an app, your AI builds it, it's live"><meta property="og:description" content="Works with Claude and with ChatGPT from OpenAI. Your app gets its own web address, sign-in and automatic deploys."><meta property="og:type" content="website"><meta property="og:url" content="https://${esc(cfg.marketingHost || '')}/">
 ${icon ? `<link rel="icon" href="${icon}" type="image/svg+xml"><link rel="alternate icon" href="/favicon.ico">` : ''}
 <style>
 :root{--navy:#0E1A2B;--navy2:#16263D;--amber:#FFB020;--amber-ink:#8A5A00;--ink:#0E1A2B;--muted:#4A5A6E;--line:#DDE5EA;--bg:#F3F5F8}
@@ -739,14 +815,17 @@ section{padding:80px 0}h2{font-size:clamp(28px,4vw,40px);letter-spacing:-.8px;ma
 ${planCss}.dark .plan{color:var(--ink)}
 details{background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-bottom:10px}summary{font-weight:700;cursor:pointer}details p{margin:8px 0 0;color:var(--muted)}
 footer{padding:36px 0;color:var(--muted);font-size:14px;display:flex;gap:16px;flex-wrap:wrap;align-items:center}
-@media(max-width:860px){.hero-grid,.steps,.features{grid-template-columns:1fr}.mock{transform:none}section{padding:56px 0}}
+.ais{display:grid;grid-template-columns:1fr 1fr;gap:18px}.ai{background:#fff;border:1px solid var(--line);border-radius:16px;padding:24px}.ai h3{margin:0 0 8px;font-size:19px}.ai ol{margin:0 0 14px;padding-left:20px;color:var(--muted)}.ai .btn{padding:10px 16px}
+.share{display:inline-block;position:relative}.share>summary{list-style:none;cursor:pointer}.share>summary::-webkit-details-marker{display:none}.share-panel{margin-top:10px;padding:14px;border:1px solid var(--line);border-radius:12px;background:#fff;color:var(--ink);max-width:460px;text-align:left}.share-panel input{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;font:inherit;font-size:14px}.share-panel .links{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.share-panel .btn,.share-panel button{padding:6px 12px;font-size:14px;border-radius:8px;border:1px solid var(--navy);background:#fff;color:var(--navy);font-weight:600;cursor:pointer;text-decoration:none}.share-panel .meta{color:var(--muted);font-size:13px}
+@media(max-width:860px){.hero-grid,.steps,.features,.ais{grid-template-columns:1fr}.mock{transform:none}section{padding:56px 0}}
 </style></head><body>
 <header class="hero"><div class="wrap">
-<nav><a class="brand" href="/">${icon ? `<img src="${icon}" alt="">` : ''}${name}</a><span class="sp"></span><a class="link" href="#plans">Plans</a><a class="btn ghost" href="${esc(f)}/auth/login">Sign in</a></nav>
+<nav><a class="brand" href="/">${icon ? `<img src="${icon}" alt="">` : ''}${name}</a><span class="sp"></span><a class="link" href="#plans">Plans</a><a class="btn ghost" href="${esc(login)}">Sign in</a></nav>
 <div class="hero-grid"><div>
-<h1>Describe it.<br>Claude builds it.<br><em>It's live.</em></h1>
-<p class="lead">Turn a sentence into a real web app with its own address, sign-in, code repo and automatic deploys. You talk to Claude; ${name} handles the rest.</p>
-<div class="cta"><a class="btn" href="${esc(f)}/auth/login">Get started</a><a class="btn ghost" href="#how">How it works</a></div>
+<h1>Describe it.<br>Your AI builds it.<br><em>It's live.</em></h1>
+<p class="lead">Turn a sentence into a real web app with its own address, sign-in, code repo and automatic deploys. You talk to Claude or to ChatGPT from OpenAI; ${name} handles the rest.</p>
+<div class="cta"><a class="btn" href="${esc(login)}">Build it with Claude</a><a class="btn" href="${esc(login)}">Build it with OpenAI</a><a class="btn ghost" href="#how">How it works</a></div>
+<p style="color:#C9D6E6;font-size:14px;margin:14px 0 0">Works with both. You connect Claude or OpenAI with an <a href="#ai" style="color:#fff">MCP connector</a>, once.</p>
 </div>
 <div class="mock" aria-hidden="true"><div class="bar"><i></i><i></i><i></i></div>
 <label>App name</label><div class="field">tap_placement</div>
@@ -758,35 +837,90 @@ footer{padding:36px 0;color:var(--muted);font-size:14px;display:flex;gap:16px;fl
 <h2>From idea to live app in three steps</h2><p class="sub">No servers to set up, no deploy scripts, no login pages to write.</p>
 <div class="steps">
 <div class="step"><b class="n">1</b><h3>Name your app</h3><p>Pick a name and say in a sentence what it's for. It gets its own web address and a private code repo straight away.</p></div>
-<div class="step"><b class="n">2</b><h3>Tell Claude what you want</h3><p>Open it in Claude, from a chat or in Claude Code, and describe the first screen. Claude writes the code.</p></div>
-<div class="step"><b class="n">3</b><h3>It goes live</h3><p>Every change Claude pushes is built and checked, and goes live about two minutes later. A change that fails its checks never replaces a working one.</p></div>
+<div class="step"><b class="n">2</b><h3>Tell your AI what you want</h3><p>Connect Claude or ChatGPT (OpenAI) with an MCP connector, then describe the first screen in a chat. Your AI writes the code.</p></div>
+<div class="step"><b class="n">3</b><h3>It goes live</h3><p>Every change your AI saves is built and checked, and goes live about two minutes later. A change that fails its checks never replaces a working one.</p></div>
+</div></div></section>
+
+<section id="ai" style="padding-top:0"><div class="wrap">
+<h2>Works with Claude and with OpenAI</h2><p class="sub">${name} isn't tied to one AI. Claude and ChatGPT both connect to it with an MCP connector: a web address you give your AI once, so it can make your app, change it, build it and read its logs for you. Use whichever you already have, or both.</p>
+<div class="ais">
+<div class="ai"><h3>Claude</h3><ol><li>Settings → Connectors → Add custom connector.</li><li>Paste <b>${esc(f)}/mcp</b>.</li><li>Sign in with Google and tap Allow.</li></ol><a class="btn" href="${esc(login)}">Build it with Claude</a></div>
+<div class="ai"><h3>ChatGPT (OpenAI)</h3><ol><li>Settings → Apps &amp; Connectors → turn on Developer mode, then Create.</li><li>Paste <b>${esc(f)}/mcp</b> and choose OAuth.</li><li>Sign in with Google and tap Allow.</li></ol><a class="btn" href="${esc(login)}">Build it with OpenAI</a></div>
 </div></div></section>
 
 <section style="background:#fff"><div class="wrap">
-<h2>Everything a real app needs, already done</h2><p class="sub">The parts that usually take weeks are built in, so Claude can spend its time on what your app actually does.</p>
+<h2>Everything a real app needs, already done</h2><p class="sub">The parts that usually take weeks are built in, so your AI can spend its time on what your app actually does.</p>
 <div class="features">
 <div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg><h3>Its own web address</h3><p>Every app lives at its own name, with HTTPS set up and renewed for you.</p></div>
 <div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><h3>Sign-in built in</h3><p>Choose who can open each app: only you, people you name, or anyone on the web.</p></div>
 <div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6l-6 6 6 6M16 6l6 6-6 6"/></svg><h3>Your code, in a repo</h3><p>Each app has its own private GitHub repo you're invited to, with its full history.</p></div>
 <div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg><h3>Automatic deploys</h3><p>Push a change and it's live in minutes. Turn on review, and nothing goes live until you approve it.</p></div>
-<div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H8l-4 4z"/></svg><h3>Build from your AI chat</h3><p>Connect Claude once, and it can make an app, change it, watch the build and read the logs for you.</p></div>
-<div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 20h5v-2a3 3 0 0 0-5-2M9 20H2v-2a4 4 0 0 1 8 0v2"/><circle cx="6" cy="8" r="3"/><circle cx="17" cy="9" r="2.5"/></svg><h3>Work with others</h3><p>Add editors to an app, and each works with their own Claude on their own branch.</p></div>
+<div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H8l-4 4z"/></svg><h3>Build from your AI chat</h3><p>Connect Claude or ChatGPT once with an MCP connector, and it can make an app, change it, watch the build and read the logs for you.</p></div>
+<div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 20h5v-2a3 3 0 0 0-5-2M9 20H2v-2a4 4 0 0 1 8 0v2"/><circle cx="6" cy="8" r="3"/><circle cx="17" cy="9" r="2.5"/></svg><h3>Work with others</h3><p>Add editors to an app, and each works with their own AI on their own branch.</p></div>
+<div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 10.7l6.8-4M8.6 13.3l6.8 4"/></svg><h3>Share in one tap</h3><p>Every app has a Share button: your phone's share sheet, WhatsApp, X, LinkedIn, email or a copied link.</p></div>
 ${db ? '<div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg><h3>A database when you need one</h3><p>Turn on shared storage and your app gets its own database, backed up every night.</p></div>' : ''}
 </div></div></section>
 
 <section class="dark" id="plans"><div class="wrap">
 <h2>Plans</h2><p class="sub">Pick the plan that fits how many apps you want to run. Change or cancel any time.</p>
-${plans.length ? `<div class="plans">${planCards(plans, { action: (p) => `${f}/billing/start?plan=${encodeURIComponent(p.id)}`, cta: 'Start with' })}</div><p class="sub" style="font-size:14px;margin:0">Payments are handled securely by Stripe.</p>` : `<div class="plan" style="max-width:520px"><h3>Plans are on their way</h3><p class="plan-desc">Sign in now and you'll be able to choose one as soon as they open.</p><a class="btn" href="${esc(f)}/auth/login">Sign in</a></div>`}
+${plans.length ? `<div class="plans">${planCards(plans, { action: (p) => `${f}/billing/start?plan=${encodeURIComponent(p.id)}${r ? `&${r}` : ''}`, cta: 'Start with' })}</div><p class="sub" style="font-size:14px;margin:0">Payments are handled securely by Stripe.</p>` : `<div class="plan" style="max-width:520px"><h3>Plans are on their way</h3><p class="plan-desc">Sign in now and you'll be able to choose one as soon as they open.</p><a class="btn" href="${esc(login)}">Sign in</a></div>`}
 </div></section>
 
 <section><div class="wrap" style="max-width:820px">
 <h2>Questions</h2>
-<details><summary>Do I need to know how to code?</summary><p>No. You describe what you want in plain words and Claude writes the code. If you do code, the repo is yours to work in directly.</p></details>
-<details><summary>What do I need besides a plan?</summary><p>A Google account to sign in, a free GitHub account (you connect it once), and Claude to build with.</p></details>
+<details><summary>Do I need to know how to code?</summary><p>No. You describe what you want in plain words and your AI writes the code. If you do code, the repo is yours to work in directly.</p></details>
+<details><summary>Which AI can I use?</summary><p>Claude, or ChatGPT from OpenAI. Both connect to ${name} with an MCP connector, which you add once in the AI's settings. Any other AI tool that takes MCP connectors works the same way. You pay your AI provider separately; custom connectors need one of their paid plans.</p></details>
+<details><summary>What do I need besides a plan?</summary><p>A Google account to sign in, and Claude or ChatGPT to build with. A free GitHub account is needed only to create apps from the website or to work in the code yourself.</p></details>
+<details><summary>What are the limits?</summary><p>Each plan sets how many apps you can have, and how much memory, processor time, database space and how many builds a day each one gets. The plans above list them. If an app outgrows Starter, moving to Pro raises its limits within a few minutes.</p></details>
+<details><summary>What is the "Built with" line?</summary><p>On Starter, a small grey line at the top of your apps says "Built with ${name}". Pro turns it off.</p></details>
 <details><summary>Who can see my apps?</summary><p>A new app opens for you alone. You can add named people, or make it public for anyone on the web.</p></details>
-<details><summary>Can I cancel?</summary><p>Yes, any time, from Manage billing. When your plan ends you can no longer sign in to your apps.</p></details>
+<details><summary>Can I cancel?</summary><p>Yes, any time, from Manage billing. When your plan ends you can no longer change your apps${pauseDays ? `, and after ${pauseDays} days they are paused. Nothing is deleted: choose a plan again and they start within a few minutes` : ''}.</p></details>
 </div></section>
 
-<div class="wrap"><footer><span>${name}</span><span class="sp" style="flex:1"></span><a href="${esc(f)}/auth/login">Sign in</a><a href="#plans">Plans</a></footer></div>
-</body></html>`;
+<div class="wrap"><footer><span>${name}</span><span class="sp" style="flex:1"></span>${shareBox({ url: `https://${cfg.marketingHost || new URL(f).host}/${r ? `?${r}` : ''}`, title: cfg.orgName || 'App Factory', text: `Describe an app and your AI builds it: ${cfg.orgName || 'App Factory'} works with Claude and ChatGPT.`, label: 'Share' })}<a href="${esc(login)}">Sign in</a><a href="#plans">Plans</a></footer></div>
+${shareScript}</body></html>`;
+}
+
+// Admin: what each plan may use, how full the server is, the build queue, and every app
+// against its plan.
+export function limitsPage({ user, cfg, fields, plans = [], overrides = {}, report, notice, error }) {
+  const csrf = `<input type="hidden" name="csrf" value="${esc(user.csrf)}">`;
+  const c = report.capacity;
+  const pct = (n, of) => (of > 0 ? Math.min(100, Math.round((n / of) * 100)) : 0);
+  const bar = (n, of) => `<div class="bar${pct(n, of) >= 90 ? ' hot' : ''}"><i style="width:${pct(n, of)}%"></i></div>`;
+  const of = (n, max, unit = '') => (n == null ? '<span class="meta">not measured yet</span>' : `${esc(n)}${max == null ? '' : ` of ${esc(max)}`}${unit}`);
+  const planForm = (p) => `<details class="card app"${plans.length <= 3 ? ' open' : ''}><summary><h3>${esc(p.plan.replace(/^./, (x) => x.toUpperCase()))}</h3><span class="meta">${esc(p.apps ?? 'no limit on')} apps · ${esc(size(p.memoryMb))} memory · ${p.badge ? '"Built with" line shown' : 'no "Built with" line'}</span></summary>
+<form method="post" action="/admin/limits/save" style="padding:14px 16px 16px">${csrf}<input type="hidden" name="plan" value="${esc(p.plan)}">
+<table>${fields.map((f) => `<tr><th style="white-space:nowrap">${esc(f.label)}</th><td style="width:170px">${f.kind === 'bool'
+    ? `<input type="checkbox" name="${f.key}" style="width:auto"${p[f.key] ? ' checked' : ''}>`
+    : `<input name="${f.key}" value="${esc(p[f.key] == null ? 'none' : p[f.key])}" inputmode="decimal" autocomplete="off" style="width:110px;padding:6px 8px"> <span class="meta">${esc(f.unit)}</span>`}</td><td class="meta">${esc(f.help)}${overrides[p.plan] && f.key in overrides[p.plan] ? ' <b>Set here.</b>' : ''}</td></tr>`).join('')}</table>
+<p class="meta" style="margin:8px 0">Type <code>none</code> for no limit. Leave a box empty to go back to the built-in value. Changes to memory and CPU reach running apps within a few minutes, one app at a time.</p>
+<button>Save ${esc(p.plan)} limits</button></form></details>`;
+  const q = report.queue;
+  return layout({
+    title: 'Plans, limits and capacity',
+    user,
+    body: `<h1>Plans, limits and capacity</h1>
+<p class="lead">What each plan may use, how full the server is, and every app against its plan. <a href="/admin">Back to Admin</a></p>
+${notice ? `<div class="note" style="margin-bottom:14px">${esc(notice)}</div>` : ''}${error ? `<div class="err">${esc(error)}</div>` : ''}
+<h2>The server</h2>
+<div class="card"><table>
+<tr><th>Memory promised to apps</th><td>${esc(c.committedMb)} of ${esc(c.budgetMb)} MB ${bar(c.committedMb, c.budgetMb)}<div class="meta">${esc(c.apps)} apps. The server has ${esc(c.totalMb)} MB; ${esc(cfg.capacityReserveMb)} MB is kept back, and the rest is promised ${esc(cfg.capacityOvercommit)} times over, because apps rarely use their whole limit at once. When this is full, new apps and new sign-ups are paused until you add a server or raise the settings.</div></td></tr>
+<tr><th>Memory free right now</th><td>${esc(c.host.availableMb)} MB <span class="meta">(builds wait below ${esc(cfg.buildMinFreeMb)} MB)</span></td></tr>
+<tr><th>Disk free</th><td>${c.host.diskFreeGb == null ? '<span class="meta">unknown</span>' : `${esc(c.host.diskFreeGb)} of ${esc(c.host.diskTotalGb)} GB`}${c.diskLow ? ` <span class="pill bad">Low</span> <span class="meta">below ${esc(cfg.diskMinFreeGb)} GB: new apps are paused. In Coolify, run the server's Docker cleanup.</span>` : ''}</td></tr>
+<tr><th>Load</th><td>${esc(Math.round(c.host.load * 100) / 100)} <span class="meta">on ${esc(c.host.cpus)} processors</span></td></tr>
+<tr><th>Build queue</th><td>${q ? `${q.running.length} building${q.running.length ? ` (${q.running.map((x) => esc(x.slug)).join(', ')})` : ''}, ${q.waiting.length} waiting${q.waiting.length ? ` (${q.waiting.map((x) => esc(x.slug)).join(', ')})` : ''}. At most ${esc(q.max)} at once.${q.held ? ` <span class="pill warn">Held</span> <span class="meta">${esc(q.held)}</span>` : ''}` : '<span class="meta">off</span>'}</td></tr>
+<tr><th>Last checks</th><td>${report.last.at ? `${when(report.last.at)} UTC` : '<span class="meta">not run yet</span>'}${report.last.actions.length ? `<div class="meta">${report.last.actions.map(esc).join('<br>')}</div>` : ''}${report.last.problems.length ? `<div class="err">${report.last.problems.map(esc).join('<br>')}</div>` : ''}
+<form method="post" action="/admin/limits/check" style="margin-top:6px">${csrf}<button class="ghost small">Run the checks now</button></form></td></tr>
+</table></div>
+<h2>Plans</h2>
+${plans.length ? plans.map(planForm).join('') : '<p class="meta">No plans are set (PLANS). People let in by the settings keep MAX_APPS_PER_USER and APP_MEMORY_LIMIT.</p>'}
+<h2>Apps</h2>
+${report.over.length ? `<div class="err">Own more apps than their plan allows: ${report.over.map((o) => `${esc(o.email)} (${o.n} of ${o.allowed})`).join(', ')}. They can't make more; their existing apps keep running.</div>` : ''}
+<div class="card" style="overflow-x:auto"><table><tr><th>App</th><th>Owner</th><th>Plan</th><th>Memory</th><th>Database</th><th>Code</th><th>Builds today</th><th></th></tr>
+${report.apps.map((a) => `<tr><td><b>${esc(a.slug)}</b></td><td class="meta">${esc(a.owner)}</td><td>${esc(a.plan)}</td><td>${a.memoryMb ? `${esc(a.memoryMb)} MB` : '<span class="meta">default</span>'}</td><td>${of(a.dbMb, a.dbAllowedMb, ' MB')}</td><td>${of(a.repoMb, a.repoAllowedMb, ' MB')}</td><td>${of(a.buildsToday, a.buildsAllowed)}</td><td>${a.suspended ? '<span class="pill bad">Paused</span>' : ''}${a.readOnly ? '<span class="pill bad">Database read-only</span>' : ''}${a.badge ? '<span class="pill">Built-with line</span>' : ''}</td></tr>`).join('') || '<tr><td colspan="8" class="meta">No apps yet.</td></tr>'}
+</table></div>
+<h2>Share links</h2>
+<div class="card">${Object.keys(report.refs).length ? `<table><tr><th>Code</th><th>Visits to the sales page</th><th>Plans bought</th></tr>${Object.entries(report.refs).sort((x, y) => (y[1].signups - x[1].signups) || (y[1].visits - x[1].visits)).slice(0, 50).map(([k, v]) => `<tr><td><code>${esc(k)}</code> <span class="meta">${k.startsWith('app-') ? 'the "Built with" line of that app' : 'a customer\'s share link'}</span></td><td>${esc(v.visits || 0)}</td><td>${esc(v.signups || 0)}</td></tr>`).join('')}</table>` : '<span class="meta">Nobody has arrived from a share link or a "Built with" line yet.</span>'}</div>`,
+  });
 }

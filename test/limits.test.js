@@ -1,0 +1,344 @@
+// Plan limits, the build queue, the "Built with" line, the service checks, sharing and
+// the OpenAI option.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import zlib from 'node:zlib';
+import os from 'node:os';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { loadConfig } from '../src/config.js';
+import { createLimits, BUILTIN } from '../src/limits.js';
+import { createBuildQueue } from '../src/queue.js';
+import { createBadge, addBadge, badgeHtml } from '../src/badge.js';
+import { createGate } from '../src/gate.js';
+import { createService } from '../src/service.js';
+import { sign } from '../src/session.js';
+
+const quiet = { info() {}, error() {} };
+const tmp = () => fs.mkdtemp(path.join(os.tmpdir(), 'af-limits-'));
+const base = { PUBLIC_URL: 'https://factory.appfactory.build', SESSION_SECRET: 'z'.repeat(40), APPS_DOMAIN: 'apps.appfactory.build', ORG_NAME: 'AppFactory.build', PUBLIC_APPS: 'true', MARKETING_HOST: 'appfactory.build', ADMIN_EMAILS: 'rob@gmail.com', ALLOWED_EMAILS: 'friend@gmail.com' };
+const bigHost = async () => ({ totalMb: 4096, availableMb: 3000, load: 0.1, cpus: 2, diskFreeGb: 60, diskTotalGb: 80 });
+
+// Who is on which plan, standing in for Stripe.
+function fakeBilling(members = {}) {
+  const plans = [{ id: 'starter', priceId: 'price_s', maxApps: 3 }, { id: 'pro', priceId: 'price_p', maxApps: 15 }];
+  return { members, enabled: () => true, plans: () => plans, planOf: (e) => plans.find((p) => p.id === members[e]) || null, isMember: (e) => !!members[e], refresh: async () => {} };
+}
+function fakeRegistry(apps = {}, users = {}) {
+  return { apps, users, all: async () => Object.values(apps), get: async (s) => apps[s] || null, put: async (a) => { apps[a.slug] = a; return a; }, getUser: async (e) => users[e] || null };
+}
+
+test('limits: Starter is 2 apps with the line, Pro is 5 without; admins and invited people are not on a plan', async () => {
+  const cfg = loadConfig({ ...base, DATA_DIR: await tmp(), PLAN_LIMITS: '{"pro":{"storageMb":5000}}' });
+  const limits = createLimits({ cfg, billing: fakeBilling({ 's@x.com': 'starter', 'p@x.com': 'pro' }), registry: fakeRegistry(), log: quiet, host: bigHost });
+  await limits.ready;
+  const s = limits.forEmail('s@x.com');
+  const p = limits.forEmail('P@x.com');
+  assert.equal(s.apps, 2);
+  assert.equal(s.badge, true);
+  assert.equal(s.memoryMb, BUILTIN.starter.memoryMb);
+  assert.equal(p.apps, 5);
+  assert.equal(p.badge, false);
+  assert.ok(p.memoryMb > s.memoryMb && p.cpus > s.cpus && p.buildsPerDay > s.buildsPerDay, 'Pro has better limits');
+  assert.equal(p.storageMb, 5000, 'PLAN_LIMITS changes a built-in value');
+  assert.equal(limits.forEmail('rob@gmail.com').kind, 'admin');
+  assert.equal(limits.forEmail('rob@gmail.com').apps, null);
+  assert.equal(limits.forEmail('friend@gmail.com').kind, 'invited');
+  assert.equal(limits.forEmail('friend@gmail.com').badge, false);
+  assert.equal(limits.forEmail('nobody@x.com').apps, 0, 'no plan: nothing new');
+
+  // An admin's change wins, survives a restart, and bad values are refused.
+  assert.match((await limits.save('starter', { memoryMb: 'lots' })).error, /Memory per app/);
+  assert.deepEqual(await limits.save('starter', { memoryMb: '384', apps: '3', badge: 'on' }), { plan: 'starter' });
+  assert.equal(limits.forEmail('s@x.com').memoryMb, 384);
+  assert.equal(limits.forEmail('s@x.com').cpus, BUILTIN.starter.cpus, 'a box left empty keeps the built-in value');
+  const again = createLimits({ cfg, billing: fakeBilling({ 's@x.com': 'starter' }), registry: fakeRegistry(), log: quiet, host: bigHost });
+  await again.ready;
+  assert.equal(again.forEmail('s@x.com').apps, 3);
+});
+
+test('limits: builds a day are counted against the app\'s owner, and capacity says when the server is full', async () => {
+  const cfg = loadConfig({ ...base, DATA_DIR: await tmp(), PLAN_LIMITS: '{"starter":{"buildsPerDay":2}}' });
+  const apps = { a: { slug: 'a', createdBy: 's@x.com', coolifyUuid: 'u1' } };
+  const limits = createLimits({ cfg, billing: fakeBilling({ 's@x.com': 'starter' }), registry: fakeRegistry(apps), log: quiet, host: bigHost });
+  await limits.ready;
+  assert.equal(limits.buildRefusal(apps.a), null);
+  await limits.countBuild(apps.a);
+  await limits.countBuild(apps.a);
+  assert.match(limits.buildRefusal(apps.a), /allows 2 builds a day/);
+  assert.equal(limits.buildRefusal({ slug: 'x', createdBy: 'rob@gmail.com' }), null, 'no limit for admins');
+
+  // 4096 MB server, 1536 kept back, promised 1.5 times over = 3840 MB to promise.
+  const c = await limits.capacity();
+  assert.equal(c.budgetMb, 3840);
+  assert.equal(c.committedMb, 256);
+  assert.equal(await limits.roomRefusal(512), null);
+  for (let i = 0; i < 14; i++) apps[`s${i}`] = { slug: `s${i}`, createdBy: 's@x.com', coolifyUuid: `c${i}` };
+  assert.equal(await limits.roomRefusal(256), 'The server is full');
+  apps.s0.suspended = { at: 'now' };
+  assert.equal(await limits.roomRefusal(256), null, 'a paused app gives its memory back');
+});
+
+test('build queue: one at a time, higher plans first, and held back while the server is busy', async () => {
+  const order = [];
+  let busy = null;
+  let clock = 0;
+  const timers = [];
+  const q = createBuildQueue({ max: 1, canStart: async () => busy, log: quiet, now: () => clock, timer: (fn) => { timers.push(fn); return {}; }, maxHoldMs: 600000 });
+  const run = (slug, priority) => q.acquire({ slug, priority }).then((release) => { order.push(slug); return release; });
+  const first = await run('starter-1', 0);
+  const waits = [run('starter-2', 0), run('pro-1', 1), run('starter-3', 0)];
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(order, ['starter-1'], 'only one runs');
+  assert.deepEqual(q.state().waiting.map((w) => w.slug), ['pro-1', 'starter-2', 'starter-3'], 'Pro jumps the queue; the rest keep their order');
+  first();
+  (await waits[1])();
+  (await waits[0])();
+  (await waits[2])();
+  assert.deepEqual(order, ['starter-1', 'pro-1', 'starter-2', 'starter-3']);
+
+  // A busy server holds the next build, but not for ever.
+  busy = 'the server is busy';
+  const held = run('late', 0);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(q.state().held, 'the server is busy');
+  assert.equal(order.includes('late'), false);
+  clock = 700000;
+  timers.pop()();
+  (await held)();
+  assert.equal(order.at(-1), 'late', 'it starts anyway after the longest hold');
+});
+
+test('"Built with" line: added to Starter pages on the way out, never to Pro, and nothing else is touched', async (t) => {
+  assert.match(addBadge('<!doctype html><html><head><title>x</title></head><body class="a"><h1>Hi</h1></body></html>', '<i data-af-badge></i>'), /<body class="a"><i data-af-badge><\/i><h1>/);
+  assert.match(addBadge('<!doctype html><p>no body tag', '<i data-af-badge></i>'), /^<!doctype html><i data-af-badge>/, 'the doctype stays first');
+  assert.equal(addBadge('<body><div data-af-badge></div></body>', 'X'), '<body><div data-af-badge></div></body>', 'never twice');
+
+  // A stand-in for the customer's app.
+  const seen = [];
+  const upstream = http.createServer((req, res) => {
+    seen.push({ url: req.url, email: req.headers['x-auth-email'], enc: req.headers['accept-encoding'] });
+    if (req.url === '/api') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"ok":true}'); }
+    if (req.url === '/gz') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-encoding': 'gzip' }); return res.end(zlib.gzipSync('<html><body>zipped</body></html>')); }
+    if (req.url === '/go') { res.writeHead(302, { location: '/there', 'set-cookie': ['a=1', 'b=2'] }); return res.end(); }
+    res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'sid=9' });
+    res.end('<!doctype html><html><body><h1>My shop</h1></body></html>');
+  });
+  await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
+  t.after(() => upstream.close());
+  const cfg = loadConfig({ ...base, DATA_DIR: await tmp() });
+  const apps = {
+    shop: { slug: 'shop', name: 'Shop', createdBy: 's@x.com', coolifyUuid: 'u1', url: 'https://shop.apps.appfactory.build' },
+    pro: { slug: 'pro', name: 'Pro', createdBy: 'p@x.com', coolifyUuid: 'u2', url: 'https://pro.apps.appfactory.build' },
+  };
+  const registry = fakeRegistry(apps);
+  const limits = createLimits({ cfg, billing: fakeBilling({ 's@x.com': 'starter', 'p@x.com': 'pro' }), registry, log: quiet, host: bigHost });
+  const badge = createBadge({ cfg, registry, limits, log: quiet, address: () => ({ host: '127.0.0.1', port: upstream.address().port }) });
+  const front = http.createServer(async (req, res) => {
+    const app = await badge.appFor(req.headers.host);
+    if (!app) { res.writeHead(404); return res.end('not an app'); }
+    return badge.proxy(req, res, app);
+  });
+  await new Promise((r) => front.listen(0, '127.0.0.1', r));
+  t.after(() => front.close());
+  const get = (host, p, headers = {}) => new Promise((resolve, reject) => http.get({ host: '127.0.0.1', port: front.address().port, path: p, headers: { host, ...headers } }, (res) => {
+    const chunks = []; res.on('data', (c) => chunks.push(c)); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString() }));
+  }).on('error', reject));
+
+  let r = await get('shop.apps.appfactory.build', '/', { 'x-auth-email': 'visitor@x.com', 'accept-encoding': 'gzip, br' });
+  assert.equal(r.status, 200);
+  assert.match(r.body, /<body><div data-af-badge[^>]*>Built with <a href="https:\/\/appfactory\.build\/\?ref=app-shop"[^>]*>https:\/\/AppFactory\.Build<\/a><\/div><h1>My shop/);
+  assert.equal(r.headers['content-length'], String(Buffer.byteLength(r.body)));
+  assert.deepEqual(r.headers['set-cookie'], ['sid=9'], 'the app\'s own headers pass through');
+  assert.equal(seen.at(-1).email, 'visitor@x.com', 'the app still sees who is visiting');
+  assert.equal(seen.at(-1).enc, 'identity');
+
+  r = await get('shop.apps.appfactory.build', '/gz');
+  assert.match(r.body, /<body><div data-af-badge.*zipped/, 'a compressed page is opened, given the line and sent plain');
+  assert.equal(r.headers['content-encoding'], undefined);
+
+  r = await get('shop.apps.appfactory.build', '/api');
+  assert.equal(r.body, '{"ok":true}', 'anything that isn\'t a page is passed on as it is');
+  r = await get('shop.apps.appfactory.build', '/go');
+  assert.equal(r.status, 302);
+  assert.equal(r.headers.location, '/there');
+  assert.deepEqual(r.headers['set-cookie'], ['a=1', 'b=2']);
+
+  r = await get('pro.apps.appfactory.build', '/');
+  assert.equal(r.body.includes('data-af-badge'), false, 'Pro pages are never given the line');
+  assert.equal((await get('factory.appfactory.build', '/')).status, 404, 'other addresses are not apps');
+  assert.match(badgeHtml(cfg, apps.shop), /color:#8a94a0/, 'small and grey');
+});
+
+test('gate: writes the "Built with" route for Starter only, and a paused app shows a paused page', async () => {
+  const dir = await tmp();
+  const cfg = loadConfig({ ...base, DATA_DIR: dir, TRAEFIK_DYNAMIC_DIR: dir, GATE_URL: 'http://appfactory:3000' });
+  const apps = { shop: { slug: 'shop', name: 'Shop', createdBy: 's@x.com', coolifyUuid: 'u1', url: 'https://shop.apps.appfactory.build' } };
+  let line = true;
+  const gate = createGate({ cfg, registry: fakeRegistry(apps), log: quiet, wantsBadge: () => line });
+  await gate.writeRoute(apps.shop);
+  const yaml = await fs.readFile(path.join(dir, 'af--b-shop.yml'), 'utf8');
+  assert.match(yaml, /rule: "Host\(`shop\.apps\.appfactory\.build`\) && Method\(`GET`\) && HeaderRegexp\(`Accept`, `text\/html`\)"/);
+  assert.match(yaml, /- af-gate/, 'sign-in still runs in front of it');
+  assert.match(yaml, /url: "http:\/\/appfactory:3000"/);
+  assert.equal(await gate.badgeRouteExists('shop'), true);
+  line = false; // moved to Pro
+  await gate.writeRoute(apps.shop);
+  assert.equal(await gate.badgeRouteExists('shop'), false);
+  assert.ok(await gate.routeExists('shop'), 'the app\'s own route is untouched');
+
+  apps.shop.suspended = { at: '2026-12-01T00:00:00Z', reason: 'plan ended' };
+  const out = { status: 0, body: '' };
+  await gate.verify({ headers: { 'x-forwarded-host': 'shop.apps.appfactory.build', 'x-forwarded-uri': '/', 'x-forwarded-method': 'GET' } }, { writeHead(s) { out.status = s; }, end(b) { out.body = b; } });
+  assert.equal(out.status, 503);
+  assert.match(out.body, /Shop is paused/);
+});
+
+test('service checks: a plan that ended pauses apps after the grace period and a new plan starts them; a full database goes read-only', async () => {
+  const dir = await tmp();
+  const cfg = loadConfig({ ...base, DATA_DIR: dir, SUSPEND_AFTER_DAYS: '7', PLAN_LIMITS: '{"starter":{"storageMb":100}}' });
+  let clock = Date.parse('2026-12-12T12:00:00Z');
+  const apps = {
+    gone: { slug: 'gone', name: 'Gone', createdBy: 'left@x.com', coolifyUuid: 'u1', url: 'https://gone.apps.appfactory.build', status: 'ready', steps: { gated: true, repo: true } },
+    recent: { slug: 'recent', name: 'Recent', createdBy: 'justleft@x.com', coolifyUuid: 'u2', url: 'https://recent.apps.appfactory.build', status: 'ready', steps: { gated: true, repo: true } },
+    data: { slug: 'data', name: 'Data', createdBy: 's@x.com', coolifyUuid: 'u3', url: 'https://data.apps.appfactory.build', status: 'ready', steps: { gated: true, repo: true }, database: { name: 'app_data' } },
+    staff: { slug: 'staff', name: 'Staff', createdBy: 'friend@gmail.com', coolifyUuid: 'u4', url: 'https://staff.apps.appfactory.build', status: 'ready', steps: { gated: true, repo: true } },
+  };
+  const users = {
+    'left@x.com': { subscription: { id: 'sub_1', status: 'canceled', plan: 'starter', at: '2026-12-01T00:00:00Z' } },
+    'justleft@x.com': { subscription: { id: 'sub_2', status: 'canceled', plan: 'starter', at: '2026-12-10T00:00:00Z' } },
+  };
+  const registry = fakeRegistry(apps, users);
+  const billing = fakeBilling({ 's@x.com': 'starter' });
+  const limits = createLimits({ cfg, billing, registry, log: quiet, host: bigHost, now: () => clock });
+  const did = [];
+  let dbBytes = 150 * 1048576;
+  const badgeRoutes = new Set();
+  const service = createService({
+    cfg, registry, billing, limits, log: quiet, now: () => clock,
+    coolify: { stopApp: async (u) => did.push(`stop ${u}`) },
+    databases: { configured: () => true, status: async () => ({ ok: true, databases: [{ name: 'app_data', bytes: dbBytes }] }), setReadOnly: async (n, on) => did.push(`readonly ${n} ${on}`) },
+    github: { getRepo: async () => ({ size: 2048 }) },
+    provisioner: { isRunning: () => false, limitsDrift: () => false, run: (a, o) => did.push(`run ${a.slug} ${JSON.stringify(o || {})}`) },
+    gate: { badgeRouteExists: async (s) => badgeRoutes.has(s), writeRoute: async (a) => { badgeRoutes.add(a.slug); did.push(`route ${a.slug}`); } },
+    queue: createBuildQueue({ log: quiet }),
+    mailer: { notify: async (to, subject) => did.push(`mail ${to}: ${subject}`) },
+  });
+
+  let r = await service.check();
+  assert.deepEqual(r.problems, []);
+  assert.ok(did.includes('stop u1'), 'ended 11 days ago: paused');
+  assert.ok(apps.gone.suspended);
+  assert.ok(did.includes('mail left@x.com: Gone is paused'));
+  assert.equal(apps.recent.suspended, undefined, 'ended 2 days ago: still inside the 7 days');
+  assert.equal(apps.staff.suspended, undefined, 'invited people are never paused');
+  assert.ok(did.includes('route data'), 'the Starter app gets its "Built with" route');
+  assert.equal(did.includes('route staff'), false);
+  assert.ok(did.includes('readonly app_data true'), '150 MB in a 100 MB allowance: read-only');
+  assert.ok(apps.data.quota.storageOver);
+  assert.equal(apps.data.usage.repoKb, 2048);
+
+  // Nothing is done twice.
+  did.length = 0;
+  await service.check();
+  assert.deepEqual(did, []);
+
+  // They come back, and clear some data.
+  billing.members['left@x.com'] = 'pro';
+  dbBytes = 50 * 1048576;
+  await service.check();
+  assert.equal(apps.gone.suspended, undefined);
+  assert.ok(did.includes('run gone {"rebuild":true,"resume":true}'));
+  assert.ok(did.includes('readonly app_data false'));
+
+  // If the plans can't be read, nothing is paused.
+  billing.members = {};
+  billing.refresh = async () => { throw new Error('Stripe is down'); };
+  did.length = 0;
+  r = await service.check();
+  assert.deepEqual(did, []);
+  assert.match(r.problems[0], /Stripe is down/);
+
+  const report = await service.report();
+  assert.equal(report.apps.find((a) => a.slug === 'data').dbMb, 50);
+  assert.equal(report.capacity.budgetMb, 3840);
+});
+
+test('pages: OpenAI beside Claude, a Share button, the plans\' limits, and the admin can change them', async (t) => {
+  const { createApp } = await import('../src/server.js');
+  const dir = await tmp();
+  const prices = { price_s: { unit_amount: 1500, nickname: 'Starter' }, price_p: { unit_amount: 3500, nickname: 'Pro' } };
+  const sent = [];
+  const stripeFetch = async (url, opts = {}) => {
+    const u = new URL(url);
+    sent.push({ path: u.pathname, body: opts.body ? Object.fromEntries(new URLSearchParams(opts.body)) : null });
+    const id = u.pathname.split('/').pop();
+    if (u.pathname.startsWith('/v1/prices/')) return { ok: true, json: async () => ({ ...prices[id], currency: 'gbp', recurring: { interval: 'month' }, product: { name: 'AppFactory' } }) };
+    if (u.pathname === '/v1/checkout/sessions') return { ok: true, json: async () => ({ id: 'cs_1', url: 'https://checkout.stripe.test/cs_1' }) };
+    return { ok: false, json: async () => ({ error: { message: 'unexpected' } }) };
+  };
+  const cfg = loadConfig({ ...base, DATA_DIR: dir, STRIPE_SECRET_KEY: 'sk_test', STRIPE_WEBHOOK_SECRET: 'whsec', PLANS: 'starter=price_s:3,pro=price_p:15' });
+  let host = await bigHost();
+  await fs.writeFile(path.join(dir, 'apps.json'), JSON.stringify({
+    apps: { shop: { slug: 'shop', name: 'Shop', description: 'Sells things', repo: 'shop', repoUrl: 'https://github.com/o/shop', url: 'https://shop.apps.appfactory.build', createdBy: 'rob@gmail.com', createdAt: '2026-12-01T00:00:00Z', coolifyUuid: null, status: 'ready', access: { mode: 'public', emails: [] }, steps: { repo: true } } },
+    users: {},
+  }));
+  const srv = createApp(cfg, { log: quiet, stripeFetch, host: async () => host });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => { srv.closeAllConnections?.(); srv.close(); });
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  const session = (email, name = 'Rob Hygate') => `af_session=${encodeURIComponent(sign(cfg.sessionSecret, { email, name, sid: 'sid1' }, 3600))}`;
+  const csrfOf = (html) => /name="csrf" value="([^"]+)"/.exec(html)[1];
+  const asHost = (h, p) => new Promise((resolve, reject) => http.get({ host: '127.0.0.1', port: srv.address().port, path: p, headers: { host: h } }, (res) => { let b = ''; res.on('data', (c) => { b += c; }); res.on('end', () => resolve(b)); }).on('error', reject));
+
+  // The sales page: both AIs, MCP explained, the plans with their limits, a share button.
+  const landing = await asHost('appfactory.build', '/?ref=app-shop');
+  assert.match(landing, />Build it with Claude<\/a><a class="btn" href="[^"]*\/auth\/login\?ref=app-shop">Build it with OpenAI<\/a>/);
+  assert.match(landing, /Claude and ChatGPT both connect to it with an MCP connector/);
+  assert.match(landing, /£15/);
+  assert.match(landing, /£35/);
+  assert.match(landing, /Up to <b>2<\/b> apps/);
+  assert.match(landing, /Up to <b>5<\/b> apps/);
+  assert.match(landing, /A small grey "Built with AppFactory\.build" line/);
+  assert.match(landing, /<b>No "Built with" line<\/b>/);
+  assert.match(landing, /billing\/start\?plan=pro&amp;ref=app-shop/, 'the share code is carried to checkout');
+  assert.match(landing, /class="share"/);
+
+  // The dashboard: OpenAI next to Claude on the app, MCP explained for both, Share.
+  const home = await (await fetch(url, { headers: { cookie: session('rob@gmail.com') } })).text();
+  assert.match(home, />Build with Claude<\/a>\s*<a class="btn" href="#connector">Build it with OpenAI<\/a>/, 'not connected yet: both lead to the steps');
+  assert.match(home, /<h3>Connect Claude or OpenAI<\/h3>/);
+  assert.match(home, /<b>ChatGPT \(OpenAI\):<\/b>/);
+  assert.match(home, /Both connect with an MCP connector/);
+  const { openaiLink } = await import('../src/views.js');
+  assert.match(openaiLink({ slug: 'shop', name: 'Shop', url: 'https://shop.x' }, { cfg }), /^https:\/\/chatgpt\.com\/\?q=Use%20the%20.*connector/);
+  assert.match(home, /data-url="https:\/\/shop\.apps\.appfactory\.build" data-title="Shop"/);
+  assert.match(home, /wa\.me\/\?text=/);
+  assert.match(home, /Anyone with the link can open it/);
+  assert.match(home, /appfactory\.build\/\?ref=u-[0-9a-f]{10}/, 'their own share link for AppFactory itself');
+
+  // A share code set at sign-in reaches Stripe with the checkout.
+  let r = await fetch(`${url}/auth/login?ref=app-shop`, { redirect: 'manual' });
+  assert.match(r.headers.getSetCookie().join(';'), /af_ref=app-shop/);
+  r = await fetch(`${url}/billing/start?plan=starter`, { headers: { cookie: `${session('new@x.com', 'New Person')}; af_ref=app-shop` }, redirect: 'manual' });
+  assert.equal(r.headers.get('location'), 'https://checkout.stripe.test/cs_1');
+  assert.equal(sent.find((s) => s.path === '/v1/checkout/sessions').body['metadata[ref]'], 'app-shop');
+
+  // The admin page: capacity, and the limits can be changed.
+  let page = await (await fetch(`${url}/admin/limits`, { headers: { cookie: session('rob@gmail.com') } })).text();
+  assert.match(page, /Memory promised to apps/);
+  assert.match(page, /Save starter limits/);
+  r = await fetch(`${url}/admin/limits/save`, { method: 'POST', redirect: 'manual', headers: { cookie: session('rob@gmail.com'), 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ csrf: csrfOf(page), plan: 'starter', memoryMb: '300', badge: 'on' }).toString() });
+  assert.equal(r.headers.get('location'), '/admin/limits?saved=1');
+  assert.equal(srv.limits.ofPlan('starter').memoryMb, 300);
+  r = await fetch(`${url}/admin/limits`, { headers: { cookie: session('new@x.com', 'New Person') }, redirect: 'manual' });
+  assert.equal(r.status, 303, 'not for customers');
+
+  // A full server takes no new customers (and no money).
+  host = { ...host, totalMb: 1600 };
+  r = await fetch(`${url}/billing/start?plan=starter`, { headers: { cookie: session('new@x.com', 'New Person') }, redirect: 'manual' });
+  assert.equal(r.status, 503);
+  assert.match(await r.text(), /We&#39;re full right now|We're full right now/);
+});

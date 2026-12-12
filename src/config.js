@@ -83,6 +83,28 @@ export function loadConfig(env = process.env) {
     // back to, e.g. "claude.ai,claude.com,chatgpt.com". Empty = any https address.
     connectorHosts: list(env.CONNECTOR_ALLOWED_HOSTS),
 
+    // Plan limits and the service checks (src/limits.js, src/service.js).
+    // PLAN_LIMITS: JSON that changes a plan's built-in limits, e.g. {"starter":{"memoryMb":384}}.
+    planLimits: env.PLAN_LIMITS || '',
+    // How many builds run at once; the rest wait in the queue.
+    maxConcurrentBuilds: Math.max(1, Number(env.MAX_CONCURRENT_BUILDS || 1)),
+    // A waiting build is held back while the server has less free memory than this.
+    buildMinFreeMb: Number(env.BUILD_MIN_FREE_MB || 700),
+    // Capacity: the server's memory (empty: read from the server), what is kept back for
+    // Coolify, the proxy, the database server and one build, and how far the rest may be
+    // over-promised (apps rarely use their whole limit at once).
+    capacityMemoryMb: Number(env.CAPACITY_MEMORY_MB || 0),
+    capacityReserveMb: Number(env.CAPACITY_RESERVE_MB || 1536),
+    capacityOvercommit: Number(env.CAPACITY_OVERCOMMIT || 1.5),
+    // New apps and builds stop when the server has less free disk than this.
+    diskMinFreeGb: Number(env.DISK_MIN_FREE_GB || 5),
+    // Days after a plan ends before its owner's apps are paused. 0 = never pause.
+    suspendAfterDays: Number(env.SUSPEND_AFTER_DAYS ?? 7),
+    // How often the service checks run.
+    serviceCheckMinutes: Math.max(1, Number(env.SERVICE_CHECK_MINUTES || 5)),
+    // The words after "Built with" on apps whose plan shows the line.
+    badgeText: (env.BADGE_TEXT || '').trim().slice(0, 80),
+
     // eWATER sign-in gate: where App Factory writes each app's Traefik route
     // (mount the server's /data/coolify/proxy/dynamic here), and the URL Traefik
     // uses to ask App Factory whether a visitor is signed in.
