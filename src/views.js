@@ -400,17 +400,54 @@ function openSection(app, { user, canManage }) {
   return `<details>${sum('Paths open without sign-in', o ? (o.closed ? 'closed' : o.paths.length) : 'none')}${why}${state}${form}</details>`;
 }
 
-// The app on a domain its owner brought (a Pro feature): they point the domain at the
-// app's App Factory address, and the app answers on both.
-function domainSection(app, { user, lim }) {
+// The app's own web address (a Pro feature). Either the owner buys a domain here, which
+// App Factory registers, points at the app and renews yearly on top of the plan; or they
+// bring one they already own, by pointing it at the app's App Factory address.
+function domainSection(app, { user, lim, domainInfo }) {
   const d = app.domain?.host || '';
   const allowed = !lim || lim.customDomains;
   const target = new URL(app.url).host;
-  if (!allowed) return `<details>${sum('Own web address', 'Pro')}<p class="meta" style="margin:8px 0">On Pro, this app can live at a domain you own, such as app.yourname.com.</p></details>`;
-  return `<details${d ? ' open' : ''}>${sum('Own web address', d ? esc(d) : 'none')}
-<p class="meta" style="margin:8px 0">Use a domain you own. At your domain provider, add a <b>CNAME</b> record for it that points to <code>${esc(target)}</code>, then enter it here. It can take up to an hour to start working; the app keeps its ${esc(target)} address too.</p>
+  if (!allowed) return `<details>${sum('Own web address', 'Pro')}<p class="meta" style="margin:8px 0">On Pro, this app can live at its own domain, such as yourname.com: buy one here, or use one you already own.</p></details>`;
+  const csrf = `<input type="hidden" name="csrf" value="${esc(user.csrf)}">`;
+  const price = (x) => `${money(x)} a year`;
+
+  // Bought here: what's happening to it, and no form (it's changed through Billing).
+  const b = domainInfo?.current(app) || null;
+  if (b) {
+    const state = {
+      registering: `<span class="pill warn">Setting up</span> <b>${esc(b.name)}</b> is being registered and pointed at this app. It usually takes a few minutes.${b.error ? ` <span class="meta">Still trying: ${esc(b.error)}</span>` : ''}`,
+      active: `This app is also at <a href="https://${esc(b.name)}" target="_blank" rel="noopener"><b>${esc(b.name)}</b></a>. The first visit can take a minute while its secure connection is set up.`,
+      ending: `<b>${esc(b.name)}</b> works until the year you've paid for runs out, then stops. It won't renew.`,
+      test: `<span class="pill warn">Test</span> <b>${esc(b.name)}</b> went through Cloudflare's test registrar: nothing was registered.`,
+    }[b.status] || '';
+    return `<details>${sum('Own web address', esc(b.name))}
+<p class="meta" style="margin:8px 0">${state}</p>
+<p class="meta" style="margin:0">${b.amount ? `Bought here: ${esc(price(b))}, on top of your plan. ` : ''}${b.status === 'active' ? 'To stop renewing it, cancel it under <b>Billing</b> at the top of this page.' : ''}</p></details>`;
+  }
+
+  // Buy one (only while the app has no address of its own).
+  let buy = '';
+  const s = domainInfo?.search?.slug === app.slug ? domainInfo.search : null;
+  if (!d && domainInfo?.mayBuy(app)) {
+    const failed = app.bought?.status === 'failed' ? app.bought : null;
+    const results = !s ? '' : !s.results.length
+      ? (s.q ? '<p class="meta" style="margin:8px 0 0">Nothing found for that. Try another name.</p>' : '')
+      : `<div style="margin-top:10px">${s.results.map((r) => r.available
+        ? `<form method="post" action="/apps/${esc(app.slug)}/domain/buy" class="copy" style="margin:6px 0;align-items:center" onsubmit="return confirm('Buy ${esc(r.name)} for ${esc(price(r))}? It renews every year until you cancel. A domain name can\'t be refunded once it is registered.')">${csrf}<input type="hidden" name="name" value="${esc(r.name)}"><span style="flex:1"><b>${esc(r.name)}</b> <span class="meta">${esc(price(r))}</span></span><button class="small">Buy</button></form>`
+        : `<div class="meta" style="margin:6px 0"><s>${esc(r.name)}</s> ${esc(r.reason)}</div>`).join('')}</div>`;
+    buy = `<h4 style="margin:12px 0 4px">Buy a domain</h4>
+<p class="meta" style="margin:0 0 8px">We register it, point it at this app and renew it each year. It's charged yearly, on top of your plan.</p>
+${failed ? `<div class="err">We couldn't register <b>${esc(failed.name)}</b>${failed.error ? ` (${esc(failed.error)})` : ''}. You won't be charged again, and we'll refund what you paid for it. You can choose another name.</div>` : ''}
+<form method="get" action="/apps/${esc(app.slug)}/domain/search" class="row" style="align-items:center">
+<input name="q" value="${esc(s?.q || '')}" required maxlength="80" placeholder="yourname.com, or a few words" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Domain name to look for" style="flex:3">
+<button style="flex:0 0 auto;min-width:0">Search</button></form>${results}
+<h4 style="margin:16px 0 4px">Or use a domain you already own</h4>`;
+  }
+
+  return `<details${d || s ? ' open' : ''}>${sum('Own web address', d ? esc(d) : 'none')}
+${buy}<p class="meta" style="margin:8px 0">At your domain provider, add a <b>CNAME</b> record for it that points to <code>${esc(target)}</code>, then enter it here. It can take up to an hour to start working; the app keeps its ${esc(target)} address too.</p>
 ${app.domain?.note ? `<div class="note">${esc(app.domain.note)}</div>` : ''}
-<form method="post" action="/apps/${esc(app.slug)}/domain" class="row" style="margin-top:8px;align-items:center"><input type="hidden" name="csrf" value="${esc(user.csrf)}">
+<form method="post" action="/apps/${esc(app.slug)}/domain" class="row" style="margin-top:8px;align-items:center">${csrf}
 <input name="domain" value="${esc(d)}" placeholder="app.yourname.com" autocomplete="off" autocapitalize="off" spellcheck="false" style="flex:3"><button style="flex:0 0 auto;min-width:0">Save</button></form>
 <p class="meta" style="margin:6px 0 0">Leave it empty and save to remove it.</p></details>`;
 }
@@ -422,7 +459,7 @@ export function chatLink(app) {
   return `https://claude.ai/new?q=${encodeURIComponent(msg)}`;
 }
 
-function appCard(app, { user, cfg, live, perms, review, profile, storageReady, connected = false, refCode, limitsOf, isOver }) {
+function appCard(app, { user, cfg, live, perms, review, profile, storageReady, connected = false, refCode, limitsOf, isOver, domainInfo = null }) {
   const canManage = perms ? perms.canManage(app) : user.isAdmin || app.createdBy === user.email;
   const canEdit = perms ? perms.canEdit(app) : canManage;
   const linked = !!(profile?.verified && profile.githubUser);
@@ -460,10 +497,10 @@ function appCard(app, { user, cfg, live, perms, review, profile, storageReady, c
     set ? reviewSection(app, { user, cfg, canManage: canPublish, review, profile }) : '',
     set ? storageSection(app, { user, canManage, storageReady }) : '',
     set && (!lim || lim.openPaths) ? openSection(app, { user, canManage }) : '',
-    set && canManage && PUBLIC_APPS ? domainSection(app, { user, lim }) : '',
+    set && canManage && PUBLIC_APPS ? domainSection(app, { user, lim, domainInfo }) : '',
     user.isAdmin ? removeSection(app, { user }) : '',
   ].join('');
-  return `<details class="card app" id="app-${esc(app.slug)}" data-search="${esc(search)}"${busy ? ' open' : ''}>
+  return `<details class="card app" id="app-${esc(app.slug)}" data-search="${esc(search)}"${busy || domainInfo?.search?.slug === app.slug ? ' open' : ''}>
 <summary><div class="t"><h3>${esc(app.name)}</h3><span class="meta">${esc(app.url.replace('https://', ''))}${app.createdBy === user.email ? '' : ` · ${esc(app.createdBy)}`}</span></div>${accessModeOf(app) === 'all' ? '' : accessModeOf(app) === 'public' ? (PUBLIC_APPS ? '<span class="pill">Public</span>' : '') : '<span class="pill warn">Limited</span>'}${statusPill(app, live)}</summary>
 <div class="app-body">
 ${app.description ? `<div>${esc(app.description)}</div>` : ''}
@@ -554,13 +591,13 @@ export function connectPage({ user, cfg, request, q }) {
   });
 }
 
-export function homePage({ user, cfg, apps, live, error, notice, form = {}, missing = [], profile = {}, waiting = [], perms, reviews = {}, storageReady = false, connector = null, plan = null, upsell = null, refCode = '', limitsOf = null, allowance = null, isOver = null }) {
+export function homePage({ user, cfg, apps, live, error, notice, form = {}, missing = [], profile = {}, waiting = [], perms, reviews = {}, storageReady = false, connector = null, plan = null, upsell = null, refCode = '', limitsOf = null, allowance = null, isOver = null, domainInfo = null }) {
   const busy = apps.some((a) => ['queued', 'provisioning', 'building', 'checking'].includes(a.status));
   const mine = apps.filter((a) => a.createdBy === user.email);
   const editing = apps.filter((a) => a.createdBy !== user.email && (a.editors || []).some((e) => e.email === user.email));
   const others = apps.filter((a) => a.createdBy !== user.email && !editing.includes(a));
   const connected = !!connector?.connections?.length;
-  const card = (a) => appCard(a, { user, cfg, live: live[a.slug], perms, review: reviews[a.slug], profile, storageReady, connected, refCode, limitsOf, isOver });
+  const card = (a) => appCard(a, { user, cfg, live: live[a.slug], perms, review: reviews[a.slug], profile, storageReady, connected, refCode, limitsOf, isOver, domainInfo });
   const mayCreate = cfg.githubOptional || (profile.verified && profile.githubUser) || user.isAdmin;
   const planName = plan?.id ? plan.id.charAt(0).toUpperCase() + plan.id.slice(1) : '';
   return layout({
@@ -705,6 +742,18 @@ ${sources.map(src).join('') || '<p class="meta">No template repos yet.</p>'}
   });
 }
 
+// Own domain names: whether buying is on, how they're priced, and any that need a hand.
+function domainsRow(d) {
+  if (!d?.on) return `<span class="meta">Off${d?.why ? `: ${esc(d.why)}` : ''}.</span>`;
+  const head = d.error
+    ? `<span class="err">${esc(d.error)}</span>`
+    : `<span class="pill ${d.sandbox ? 'warn' : 'ok'}">${d.sandbox ? 'Test mode' : 'On'}</span> <span class="meta">${d.sandbox ? 'Cloudflare\'s test registrar: nothing is registered or charged by Cloudflare. ' : ''}For plans with an own web address. Cloudflare's price × ${esc(d.rate)} + ${esc(d.markup)}%, rounded up${d.currency ? `, in ${esc(d.currency)}` : ''}. New names point at <code>${esc(d.ip || '?')}</code>. ${esc(d.registered ?? '?')} registered in the Cloudflare account.</span>`;
+  const apps = (d.apps || []).map((a) => `<div><b>${esc(a.name)}</b> for ${esc(a.slug)}: ${a.status === 'failed'
+    ? `<span class="pill bad">Failed</span> ${esc(a.error || '')}. ${a.refundDue ? `<b>Refund ${esc(a.by)} in Stripe</b> (subscription <code>${esc(a.subscription)}</code>${a.cancelled ? ', already cancelled' : ', and cancel it'}).` : ''}`
+    : `<span class="pill ${a.status === 'active' ? 'ok' : 'warn'}">${esc(a.status)}</span>${a.error ? ` ${esc(a.error)}` : ''}`}</div>`).join('');
+  return head + apps;
+}
+
 export function adminPage({ user, cfg, missing, checks }) {
   const row = (k, v) => `<tr><th>${esc(k)}</th><td>${v}</td></tr>`;
   const list = (items, configured) =>
@@ -742,6 +791,7 @@ ${row('App protection', (checks.protection || []).length ? checks.protection.map
     return `<div>${ok ? '<span class="pill ok">Protected</span>' : `<span class="pill bad">Not protected</span>`} <b>${esc(a.slug)}</b>${ok ? '' : ` — ${why}. Tap Redeploy on the app to fix.`}</div>${open}`;
   }).join('') : '<span class="meta">No apps yet.</span>')}
 ${row('Shared storage', storageRow(checks.storage))}
+${row('Domain names', domainsRow(checks.domains))}
 ${row('Version', `<code>${esc(VERSION)}</code> (version number, then the commit that is running)`)}
 ${cfg.allowedDomains.length ? row('Allowed Google domains', cfg.allowedDomains.map(esc).join(', ')) : ''}
 ${cfg.allowedEmails.length ? row('Invited people', cfg.allowedEmails.map(esc).join(', ')) : ''}
