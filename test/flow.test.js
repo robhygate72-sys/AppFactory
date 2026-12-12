@@ -55,6 +55,9 @@ const autoDeploy = new Map();
 // Fake Coolify builds: each app has a list of deployments, newest first.
 const deployments = new Map();
 let buildPlan = ['finished']; // statuses the next build reports on successive polls
+// App Factory's own application in Coolify, and its builds (newest first), for get_factory_status.
+let factorySelf = null;
+let factorySelfBuilds = [];
 const appEnvs = new Map(); // coolify app uuid -> { KEY: value }
 // A stand-in for the Postgres server: remembers logins and databases, records every statement.
 const fakePg = { roles: new Set(), dbs: new Set(), sql: [], down: false };
@@ -220,6 +223,8 @@ before(async () => {
       addDeployment('app-' + b.name);
       return json(201, { uuid: 'app-' + b.name });
     }
+    if (req.url === '/api/v1/applications' && req.method === 'GET') return json(200, factorySelf ? [{ uuid: 'other', fqdn: 'https://someone-else.example' }, factorySelf] : []);
+    if (req.url.startsWith('/api/v1/deployments/applications/af-self')) return json(200, factorySelfBuilds);
     let mm;
     if ((mm = req.url.match(/^\/api\/v1\/applications\/([^/]+)\/logs\?lines=(\d+)$/))) return json(200, { logs: `listening on 3000\nconnected to postgres://app_x:s3cretpw@db-server:5432/app_x\n(${mm[2]} lines asked)` });
     if ((mm = req.url.match(/^\/api\/v1\/deployments\/(dep-[^/?]+)$/))) return json(200, { deployment_uuid: mm[1], logs: JSON.stringify([{ output: 'Step 1/4 : FROM node:22' }, { output: 'secret step', hidden: true }, { output: 'npm ERR! missing script: build' }]) });
@@ -1430,7 +1435,7 @@ test('an AI tool can make an app, change its code, watch the build and configure
   assert.match(init.json.result.instructions, /read APP\.md and CLAUDE\.md/);
   assert.equal((await rpc(T, 'notifications/initialized', undefined, null)).status, 202);
   const list = (await rpc(T, 'tools/list')).json.result.tools;
-  assert.deepEqual(list.map((x) => x.name), ['whoami', 'list_guidance', 'read_guidance', 'list_apps', 'create_app', 'get_app', 'list_files', 'read_file', 'write_files', 'deploy', 'get_build_status', 'fetch_app_path', 'get_app_logs', 'set_access', 'set_review', 'enable_storage', 'list_changes', 'get_change', 'update_change', 'combine_changes', 'approve_change', 'reject_change', 'list_settings', 'set_setting']);
+  assert.deepEqual(list.map((x) => x.name), ['whoami', 'list_guidance', 'read_guidance', 'list_apps', 'create_app', 'get_app', 'list_files', 'read_file', 'write_files', 'deploy', 'get_build_status', 'fetch_app_path', 'get_app_logs', 'set_access', 'set_review', 'enable_storage', 'list_changes', 'get_change', 'update_change', 'combine_changes', 'approve_change', 'reject_change', 'get_factory_status', 'list_settings', 'set_setting']);
   assert.ok(list.every((x) => x.inputSchema.type === 'object' && x.description.length > 20));
   assert.equal(list.find((x) => x.name === 'read_file').annotations.readOnlyHint, true);
   assert.equal(list.some((x) => /delete|remove|open_path/.test(x.name)), false, 'removing an app and opening paths stay on the website');
@@ -1935,3 +1940,50 @@ test('an AI can look at the running app with a GET, as the person, and nowhere e
 
   appSrv.closeAllConnections(); appSrv.close(); other.close();
 });
+
+test('get_factory_status: admins see which App Factory is running and whether its newest build is live', async () => {
+  const { VERSION } = await import('../src/version.js');
+  const running = VERSION.split('+')[1];
+  const rob = await connectTool((await signIn({ email: 'rob@ewater.services', hd: 'ewater.services' })).cookie);
+  const dana = await connectTool((await signIn({ email: 'dana@ewater.services', hd: 'ewater.services' })).cookie);
+  const R = rob.access_token;
+
+  // Not for everyone.
+  assert.match((await tool(dana.access_token, 'get_factory_status')).error, /Only App Factory admins/);
+
+  // Found in Coolify by its web address; the newest build is the one running.
+  factorySelf = { uuid: 'af-self', name: 'App Factory', fqdn: `https://elsewhere.example,${factoryUrl}`, git_repository: 'robhygate72-sys/appfactory', git_branch: 'main', status: 'running:healthy' };
+  factorySelfBuilds = [{ deployment_uuid: 'dep-self2', status: 'finished', commit: `${running}0000000`, created_at: '2026-12-12T14:20:00Z', finished_at: '2026-12-12T14:22:00Z' }];
+  let st = await tool(R, 'get_factory_status');
+  assert.equal(st.running.version, VERSION);
+  assert.equal(st.coolify_app.uuid, 'af-self');
+  if (running) {
+    assert.equal(st.newest_build_is_running, true);
+    assert.match(st.summary, /finished and is the one running/);
+  }
+  assert.equal(st.newest_build_log, undefined, 'no log when the build worked');
+  assert.equal(st.sign_in_gate, 'connected');
+  assert.match(String(st.buying_domains), /^off/);
+
+  // A newer build failed: said plainly, with its log, and the old version still running.
+  factorySelfBuilds = [{ deployment_uuid: 'dep-self3', status: 'failed', commit: 'abcdef1234', created_at: '2026-12-12T14:30:00Z' }, ...factorySelfBuilds];
+  st = await tool(R, 'get_factory_status');
+  assert.equal(st.newest_build_is_running, false);
+  assert.match(st.summary, /The newest build \(abcdef1\) failed\. Still running/);
+  assert.match(st.newest_build_log, /npm ERR! missing script: build/);
+  assert.doesNotMatch(st.newest_build_log, /secret step/);
+
+  // Still building.
+  factorySelfBuilds = [{ deployment_uuid: 'dep-self4', status: 'in_progress', commit: 'fedcba9876' }, ...factorySelfBuilds];
+  assert.match((await tool(R, 'get_factory_status')).summary, /A build of fedcba9 is in_progress/);
+
+  // Not in Coolify under this address: says how to point it at the right one.
+  factorySelf = null;
+  assert.match((await tool(R, 'get_factory_status')).builds_note, /FACTORY_COOLIFY_UUID/);
+
+  // The public /version answers without sign-in, with nothing secret in it.
+  const v = await (await fetch(`${factoryUrl}/version`)).json();
+  assert.deepEqual(Object.keys(v).sort(), ['commit', 'started', 'version']);
+  assert.equal(v.version, VERSION);
+});
+

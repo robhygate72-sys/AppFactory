@@ -54,6 +54,11 @@ export function deploymentLog(logs) {
   return rows.filter((r) => r && !r.hidden).map((r) => String(r.output ?? '').replace(/\n+$/, '')).filter(Boolean).join('\n');
 }
 
+// When this App Factory process started, to tell a fresh deploy from an old one.
+const STARTED = new Date().toISOString();
+const hostOf = (u) => { try { return new URL(String(u).trim()).host.toLowerCase(); } catch { return ''; } };
+const DEPLOY_DONE = new Set(['finished', 'failed', 'cancelled', 'cancelled-by-user', 'error']);
+
 const str = (description, extra = {}) => ({ type: 'string', description, ...extra });
 const APP = str('The app\'s short name: the first part of its web address, as list_apps gives it.');
 const BRANCH = str('Optional. Leave out to use the branch your changes go to (see get_app).');
@@ -102,6 +107,11 @@ const TOOLS = [
   },
   { name: 'approve_change', title: 'Publish a change', description: 'Publish a waiting change: it is built and checked, and becomes the live version only if it passes; otherwise the previous version is put back. The change must be up to date (see update_change). Then call get_app until "publishing" is gone, and read "last_published" and "error" to see how it went.', inputSchema: obj({ app: APP, branch: str('The change\'s branch.') }, ['app', 'branch']) },
   { name: 'reject_change', title: 'Turn a change down', destructive: true, description: 'Take a waiting change off the list without publishing it. Its commits are kept on a "rejected/..." branch, so nothing is lost. A person\'s own branch then starts again from the live version.', inputSchema: obj({ app: APP, branch: str('The change\'s branch.'), reason: str('Why, in a sentence. Shown back to you; tell the person.') }, ['app', 'branch']) },
+  {
+    name: 'get_factory_status', title: 'App Factory\'s own build and health', read: true,
+    description: 'For App Factory admins. Which version and commit of App Factory itself is running and since when, its own latest builds in Coolify (state, commit, the end of the newest build\'s log) and whether the newest build is the one running, the newest commit on its code, and the state of its setup (sign-in gate, shared storage, buying domain names). Use it after a change to App Factory is pushed, to confirm it built and went live.',
+    inputSchema: obj({}),
+  },
   { name: 'list_settings', title: 'List settings', read: true, description: 'The names of the app\'s settings (environment variables). Values are never shown.', inputSchema: obj({ app: APP }, ['app']) },
   {
     name: 'set_setting', title: 'Change a setting', description: 'Set one of the app\'s settings (an environment variable), then restart the app so it takes effect. For an API key or password, ask the person for it; never invent one, and never write it into a file.',
@@ -117,6 +127,7 @@ How to work:
 2. Before changing code, read APP.md and CLAUDE.md with read_file. They say how App Factory apps work and what must not be changed.
 3. Change code with write_files (send whole files, several at once). Then call get_build_status until the newest build has finished; if it failed, read the log, fix the code and write again.
 4. Use get_app_logs for errors after the app has started, and fetch_app_path to see what the running app actually serves (a page, its JSON, a picture).
+5. Admins: get_factory_status says whether a change to App Factory itself has built and is the version running.
 
 When review is on, each person's changes wait on their own branch. If you act for the app's owner you run the review:
 1. list_changes shows every waiting change and which ones touch the same files. get_change shows one in full.
@@ -533,6 +544,66 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
         }
         out.newest_build_log = tail(redact(deploymentLog(logs))) || '(no log yet)';
       }
+      return out;
+    },
+
+    // App Factory itself: what is running, and its own builds in Coolify. Admins only.
+    async get_factory_status(user) {
+      if (!user.isAdmin) fail('Only App Factory admins can see App Factory\'s own builds.');
+      const commit = VERSION.split('+')[1] || null;
+      const out = {
+        app_factory: cfg.publicUrl,
+        running: { version: VERSION, commit, started: STARTED, up_minutes: Math.round((now() - Date.parse(STARTED)) / 60000) },
+      };
+      // Find App Factory's own application in Coolify: by the id Coolify gives the
+      // container, else by its web address.
+      const host = hostOf(cfg.publicUrl);
+      const selfUuid = process.env.COOLIFY_RESOURCE_UUID || cfg.factoryCoolifyUuid || '';
+      try {
+        const list = await coolify.api('GET', '/applications');
+        const me = (Array.isArray(list) ? list : []).find((a) => (selfUuid && a.uuid === selfUuid) || String(a.fqdn || '').split(',').some((u) => hostOf(u) === host));
+        if (!me) {
+          out.builds_note = `Coolify has no application at ${host}. If App Factory runs under another address, set FACTORY_COOLIFY_UUID to its UUID.`;
+        } else {
+          out.coolify_app = { uuid: me.uuid, name: me.name || null, status: me.status || null, repo: me.git_repository || null, branch: me.git_branch || null };
+          const r = await coolify.listDeployments(me.uuid);
+          const builds = (Array.isArray(r) ? r : r?.deployments || []).slice(0, 5);
+          out.builds = builds.map((d) => ({ state: d.status, commit: d.commit ? String(d.commit).slice(0, 7) : null, started: d.created_at || null, finished: d.finished_at || null }));
+          const newest = builds[0];
+          if (newest) {
+            const newestCommit = newest.commit ? String(newest.commit).slice(0, 7).toLowerCase() : null;
+            out.newest_build_is_running = newest.status === 'finished' && !!commit && newestCommit === commit;
+            if (newest.status !== 'finished') {
+              let logs = newest.logs;
+              if (!logs && newest.deployment_uuid) {
+                try { logs = (await coolify.getDeployment(newest.deployment_uuid))?.logs; } catch (e) { out.log_error = e.message; }
+              }
+              out.newest_build_log = tail(redact(deploymentLog(logs))) || '(no log yet)';
+            }
+          } else out.builds_note = 'No builds yet.';
+          // The newest commit on App Factory's own code, to tell "not built yet" from "built".
+          const [o, repo] = String(me.git_repository || '').replace(/^https?:\/\/[^/]+\//, '').replace(/\.git$/, '').split('/');
+          if (o && repo) {
+            try { out.newest_commit_on_branch = (await github.branchSha(o, repo, me.git_branch || 'main'))?.slice(0, 7) || null; } catch { /* the builds are still useful without it */ }
+          }
+        }
+      } catch (e) {
+        out.builds_error = `Couldn't read App Factory's builds from Coolify: ${redact(e.message)}`;
+      }
+      if (ops.factoryChecks) {
+        try { Object.assign(out, await ops.factoryChecks()); } catch (e) { out.checks_error = redact(e.message); }
+      }
+      const newest = out.builds?.[0];
+      out.summary = !newest
+        ? `Running ${VERSION}. ${out.builds_error || out.builds_note || ''}`.trim()
+        : out.newest_build_is_running
+          ? `Running ${VERSION}: the newest build (${newest.commit}) finished and is the one running.`
+          : newest.state === 'finished'
+            ? `The newest build (${newest.commit}) finished, but ${VERSION} is running. It may still be starting; ask again in a minute.`
+            : DEPLOY_DONE.has(newest.state)
+              ? `The newest build (${newest.commit}) ${newest.state}. Still running ${VERSION}. See newest_build_log.`
+              : `A build of ${newest.commit} is ${newest.state}. Still running ${VERSION}. Ask again in a minute.`;
+      if (out.newest_commit_on_branch && newest?.commit && out.newest_commit_on_branch !== newest.commit) out.summary += ` The newest commit on the code (${out.newest_commit_on_branch}) hasn't been built yet.`;
       return out;
     },
 

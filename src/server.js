@@ -27,8 +27,10 @@ import { createGuidance } from './guidance.js';
 import { createAppFetch } from './appfetch.js';
 import { createMailer } from './mailer.js';
 import { createDomains } from './domains.js';
+import { VERSION } from './version.js';
 
 const SESSION_COOKIE = 'af_session';
+const STARTED_AT = new Date().toISOString();
 const LOGIN_COOKIE = 'af_login';
 const REF_COOKIE = 'af_ref';
 const REF_RE = /^[a-z0-9-]{1,48}$/;
@@ -224,6 +226,18 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   // The actions behind the website's buttons, shared with the connector (src/mcp.js).
   // Each returns { error } with a message for the person, or the result.
   const ops = {
+    // For get_factory_status: the setup checks an admin would read on /admin.
+    async factoryChecks() {
+      const gateReady = await gate.proxyFolderReady();
+      const storage = await databases.status().catch((e) => ({ ok: false, error: e.message }));
+      const dom = await domains.status().catch((e) => ({ on: true, error: e.message }));
+      return {
+        missing_settings: missingSettings(cfg),
+        sign_in_gate: gateReady === true ? 'connected' : String(gateReady),
+        shared_storage: storage.ok ? 'connected' : (storage.error || storage.reason || 'not set up'),
+        buying_domains: !dom.on ? `off: ${dom.why}` : dom.error ? `error: ${dom.error}` : { mode: dom.sandbox ? 'test (Cloudflare\'s test registrar)' : 'live', currency: dom.currency || null, server_ip: dom.ip || null, registered_in_cloudflare: dom.registered ?? null, apps: (dom.apps || []).map((a) => ({ app: a.slug, domain: a.name, status: a.status, ...(a.error ? { error: a.error } : {}), ...(a.refundDue ? { refund_due: a.by } : {}) })) },
+      };
+    },
     maxApps,
     create: tryCreate,
     redeploy(app) {
@@ -416,6 +430,12 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     // here (see badge.js and the gate's second route). Fetched from the app, line added.
     const pageOf = await badge.appFor(req.headers.host);
     if (pageOf) return badge.proxy(req, res, pageOf);
+
+    // Which version is running: for checking a deploy from outside. No secrets in it.
+    if (p === '/version' && req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+      return res.end(JSON.stringify({ version: VERSION, commit: VERSION.split('+')[1] || null, started: STARTED_AT }));
+    }
 
     if (p === '/health') {
       res.writeHead(200, { 'content-type': 'text/plain' });

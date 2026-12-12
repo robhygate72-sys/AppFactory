@@ -68,6 +68,9 @@ export function loadConfig(env = process.env) {
     coolifyServerUuid: env.COOLIFY_SERVER_UUID || '',
     coolifyEnvironment: env.COOLIFY_ENVIRONMENT || 'production',
     coolifyGithubAppUuid: env.COOLIFY_GITHUB_APP_UUID || '',
+    // App Factory's own application in Coolify, for get_factory_status. Optional: found by
+    // the container's COOLIFY_RESOURCE_UUID, or by PUBLIC_URL, when not set.
+    factoryCoolifyUuid: env.FACTORY_COOLIFY_UUID || '',
     appPort: String(env.APP_PORT || '3000'),
     // Memory cap per app container, so one app can't starve the server. Empty = no cap.
     appMemoryLimit: env.APP_MEMORY_LIMIT ?? '512m',
