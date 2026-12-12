@@ -53,7 +53,9 @@ test('the Terms and policies are public pages, with HyTech\'s details filled in'
     assert.match(await r.text(), new RegExp(`<h1>${title}</h1>`), slug);
   }
   const terms = await (await fetch(`${s.url}/terms`)).text();
-  assert.match(terms, /mean HyTech Ltd, company number \[to be confirmed\]/, 'a detail not set yet says so');
+  assert.match(terms, /mean HyTech Ltd, company number 09976938, registered office 35 Ballards Lane, London, N3 1XW, United Kingdom/, 'HyTech\'s details by default');
+  assert.doesNotMatch(terms, /to be confirmed/);
+  assert.match(await (await fetch(`${s.url}/privacy`)).text(), /A DigitalOcean data centre/);
   assert.match(terms, /support@appfactory\.build/);
   assert.match(terms, /effective 12 December 2026/);
   assert.doesNotMatch(terms, /\{\{/);
@@ -111,7 +113,7 @@ test('nobody chooses a plan or uses App Factory before agreeing; the agreement i
   await fetch(`${s.url}/terms/accept`, { method: 'POST', headers: { cookie: admin, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ csrf: ac, next: '/admin', agree: '1', start: '1' }), redirect: 'manual' });
   const page = await (await fetch(`${s.url}/admin`, { headers: { cookie: admin } })).text();
   assert.match(page, /2 of 3 people have agreed/);
-  assert.match(page, /LEGAL_COMPANY_NUMBER, LEGAL_ADDRESS, SERVER_REGION/);
+  assert.match(page, /Not set yet: SERVER_REGION\./);
 });
 
 test('a staff-only App Factory has no terms step and no terms pages', async (t) => {

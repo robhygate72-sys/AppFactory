@@ -39,11 +39,12 @@ export function legalDetails(cfg) {
     legal_name: cfg.legalName,
     company_number: cfg.legalCompanyNumber,
     registered_office: cfg.legalAddress,
-    server_region: cfg.serverRegion,
+    // Until SERVER_REGION is set, the Privacy Policy says only what is certain.
+    server_region: cfg.serverRegion || 'A DigitalOcean data centre',
     effective_date: cfg.termsEffectiveDate,
     domain,
   };
-  const missing = [['LEGAL_NAME', d.legal_name], ['LEGAL_COMPANY_NUMBER', d.company_number], ['LEGAL_ADDRESS', d.registered_office], ['SERVER_REGION', d.server_region]].filter(([, v]) => !v).map(([k]) => k);
+  const missing = [['LEGAL_NAME', d.legal_name], ['LEGAL_COMPANY_NUMBER', d.company_number], ['LEGAL_ADDRESS', d.registered_office], ['SERVER_REGION', cfg.serverRegion]].filter(([, v]) => !v).map(([k]) => k);
   return { ...d, missing };
 }
 

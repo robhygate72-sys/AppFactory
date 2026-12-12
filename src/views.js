@@ -845,7 +845,7 @@ ${row('App protection', (checks.protection || []).length ? checks.protection.map
   }).join('') : '<span class="meta">No apps yet.</span>')}
 ${row('Shared storage', storageRow(checks.storage))}
 ${row('Domain names', domainsRow(checks.domains))}
-${checks.legal ? row('Terms', `Version <code>${esc(checks.legal.version)}</code>: ${esc(checks.legal.accepted)} of ${esc(checks.legal.people)} people have agreed. ${checks.legal.missing.length ? `<span class="err" style="display:inline-block;margin:4px 0">The published terms show "[to be confirmed]" until these are set: ${checks.legal.missing.map(esc).join(', ')}</span>` : 'All of HyTech\'s details are filled in.'} <a href="/terms">Read them</a>`) : ''}
+${checks.legal ? row('Terms', `Version <code>${esc(checks.legal.version)}</code>: ${esc(checks.legal.accepted)} of ${esc(checks.legal.people)} people have agreed. ${checks.legal.missing.length ? `<span class="meta">Not set yet: ${checks.legal.missing.map(esc).join(', ')}.</span>` : 'All of HyTech\'s details are filled in.'} <a href="/terms">Read them</a>`) : ''}
 ${row('Version', `<code>${esc(VERSION)}</code> (version number, then the commit that is running)`)}
 ${cfg.allowedDomains.length ? row('Allowed Google domains', cfg.allowedDomains.map(esc).join(', ')) : ''}
 ${cfg.allowedEmails.length ? row('Invited people', cfg.allowedEmails.map(esc).join(', ')) : ''}

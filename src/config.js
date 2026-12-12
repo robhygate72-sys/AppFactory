@@ -117,9 +117,10 @@ export function loadConfig(env = process.env) {
     gateUrl: (env.GATE_URL || '').replace(/\/$/, ''),
 
     // The legal documents (legal/*.md, src/legal.js): HyTech's details, filled into them.
-    legalName: (env.LEGAL_NAME || '').trim(),
-    legalCompanyNumber: (env.LEGAL_COMPANY_NUMBER || '').trim(),
-    legalAddress: (env.LEGAL_ADDRESS || '').trim(),
+    // Default: HyTech Services Ltd, as registered at Companies House.
+    legalName: (env.LEGAL_NAME || 'HyTech Services Ltd').trim(),
+    legalCompanyNumber: (env.LEGAL_COMPANY_NUMBER || '09976938').trim(),
+    legalAddress: (env.LEGAL_ADDRESS || '35 Ballards Lane, London, N3 1XW, United Kingdom').trim(),
     legalEmailDomain: (env.LEGAL_EMAIL_DOMAIN || '').trim().toLowerCase(),
     serverRegion: (env.SERVER_REGION || '').trim(),
     termsEffectiveDate: (env.TERMS_EFFECTIVE_DATE || '12 December 2026').trim(),
