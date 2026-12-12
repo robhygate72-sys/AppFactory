@@ -107,7 +107,8 @@ export function createBilling({ cfg, registry, fetchImpl = fetch, log = console,
         list.push({
           id: p.id,
           maxApps: p.maxApps,
-          name: price.product?.name || price.nickname || p.id,
+          // One product with a price per plan: the price's own name (Starter, Pro) wins.
+          name: price.nickname || price.product?.name || p.id,
           description: price.product?.description || '',
           amount: price.unit_amount,
           currency: String(price.currency || '').toUpperCase(),
