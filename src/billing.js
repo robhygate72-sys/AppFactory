@@ -88,7 +88,11 @@ export function createBilling({ cfg, registry, fetchImpl = fetch, log = console,
       periodEnd: sub.current_period_end || sub.items?.data?.[0]?.current_period_end || null,
       at: new Date(now()).toISOString(),
     };
-    await registry.putUser(email, { ...person, subscription: entry });
+    // Who sent them: the share link or "Built with" line they arrived from, kept once.
+    const ref = /^[a-z0-9-]{1,48}$/.test(sub.metadata?.ref || '') ? sub.metadata.ref : null;
+    const firstTime = ref && !person.referredBy && !person.subscription;
+    await registry.putUser(email, { ...person, subscription: entry, ...(ref && !person.referredBy ? { referredBy: ref } : {}) });
+    if (firstTime) { try { api.onReferral?.(ref); } catch { /* a count only */ } }
     await refresh();
     log.info?.(`[billing] ${email}: ${entry.plan || 'unknown plan'} is ${entry.status}`);
     return entry;
@@ -123,7 +127,7 @@ export function createBilling({ cfg, registry, fetchImpl = fetch, log = console,
     return list;
   }
 
-  return {
+  const api = {
     enabled,
     plans: () => plans,
     publicPlans,
@@ -139,7 +143,7 @@ export function createBilling({ cfg, registry, fetchImpl = fetch, log = console,
     },
 
     // Stripe Checkout for this signed-in person and plan. Returns the page to send them to.
-    async checkoutUrl(user, planId) {
+    async checkoutUrl(user, planId, ref = '') {
       const plan = planFor(planId);
       if (!plan) throw Object.assign(new Error('Choose one of the plans.'), { status: 400 });
       const person = (await registry.getUser(user.email)) || {};
@@ -150,6 +154,7 @@ export function createBilling({ cfg, registry, fetchImpl = fetch, log = console,
         client_reference_id: user.email,
         'metadata[email]': user.email,
         'subscription_data[metadata][email]': user.email,
+        ...(ref ? { 'metadata[ref]': ref, 'subscription_data[metadata][ref]': ref } : {}),
         allow_promotion_codes: 'true',
         success_url: `${cfg.publicUrl}/billing/success?session_id={CHECKOUT_SESSION_ID}`,
         cancel_url: `${cfg.publicUrl}/`,
@@ -198,4 +203,5 @@ export function createBilling({ cfg, registry, fetchImpl = fetch, log = console,
       return 200;
     },
   };
+  return api;
 }

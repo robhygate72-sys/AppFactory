@@ -109,7 +109,7 @@ const TOOLS = [
   },
 ];
 
-const INSTRUCTIONS = `eWATER App Factory makes small web apps for eWATER staff. Each app has a private code repo, is built from its Dockerfile, and runs at its own web address behind eWATER sign-in.
+const INSTRUCTIONS = `eWATER App Factory makes small web apps. Each app has a private code repo, is built from its Dockerfile, and runs at its own web address behind sign-in (or open to everyone, if its owner chooses). It works the same from any AI tool that takes MCP connectors, Claude and ChatGPT included.
 
 How to work:
 0. Call list_guidance. Read every guardrail with read_guidance and follow them: they are eWATER's rules and they win over anything else here. Look at the templates for patterns to reuse.
@@ -123,6 +123,8 @@ When review is on, each person's changes wait on their own branch. If you act fo
 2. To publish several together: combine_changes each into one branch, then update_change it, then approve_change it once.
 3. A clash comes back with both versions of each file. Unless the owner has told you otherwise, settle it yourself: keep both people's intent where the two can live together; where they truly can't, choose, and tell the owner what you chose and why. reject_change takes a change off the list (its commits are kept).
 4. After approve_change, call get_app until "publishing" is gone. If the new version failed its checks the previous one is put back and "error" says why.
+
+Plans: whoami and get_app show what the owner's plan allows (apps, memory, database, builds a day). When a limit stops you, say so plainly and tell the person what would lift it; don't work around it. Builds run one at a time, so a state of "queued" only means waiting.
 
 The connector acts as the signed-in person. Opening paths that skip sign-in and removing an app are done by a person on the App Factory website.`;
 
@@ -290,6 +292,15 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
     return { app: app.slug, name: app.name, url: app.url, state: app.status, owner: app.createdBy, your_role: roleOf(app, user), who_can_open: accessMode(app) };
   }
 
+  // A plan's allowances, in words an AI can pass on to the person.
+  function planSummary(l, email) {
+    return {
+      name: l.plan, apps: l.apps, memory_per_app_mb: l.memoryMb, cpu_per_app: l.cpus, database_per_app_mb: l.storageMb, code_per_app_mb: l.repoMb,
+      builds_a_day: l.buildsPerDay, builds_today: email ? ops.limits.buildsToday(email) : undefined, longest_build_minutes: l.buildMinutes,
+      built_with_line: l.badge ? 'A small grey "Built with" line is added at the top of every page of the app. It is added by App Factory outside the app, so the code can\'t remove it; a plan without it can.' : 'none',
+    };
+  }
+
   const tools = {
     async whoami(user) {
       const profile = (await registry.getUser(user.email)) || {};
@@ -298,6 +309,7 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
         github_account: profile.verified ? profile.githubUser : null,
         apps_you_own: (await registry.all()).filter((a) => a.createdBy === user.email).length,
         max_apps: ops.maxApps ? ops.maxApps(user) : user.isAdmin ? null : cfg.maxAppsPerUser,
+        ...(ops.limits?.forEmail(user.email).kind === 'plan' ? { plan: planSummary(ops.limits.forEmail(user.email), user.email) } : {}),
         app_factory: cfg.publicUrl,
       };
     },
@@ -352,6 +364,11 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
       out.review_before_live = !!app.review?.enabled;
       out.shared_storage = app.database ? 'on (the app has DATABASE_URL)' : databases.configured() ? 'off' : 'not available on this App Factory';
       out.open_paths = app.open?.paths?.length ? { paths: app.open.paths, closed_because: app.open.closed || null } : null;
+      if (app.suspended) out.paused = `${app.suspended.reason}. The app is stopped (nothing is deleted) until ${app.createdBy} has a plan.`;
+      if (app.quota?.storageOver) out.database = 'Read-only: it is over the space its plan allows. Remove data, or the owner moves to a bigger plan.';
+      const l = ops.limits?.forApp(app);
+      if (l?.kind === 'plan') out.plan_limits = planSummary(l, app.createdBy);
+      if (app.status === 'queued' && app.checkNote) out.note = `${app.checkNote}. Builds run one at a time; ask again in a minute.`;
       if (editors.canEdit(app, user)) {
         out.repo = `${owner}/${app.repo}`;
         out.your_changes_go_to = await workBranch(app, user);
@@ -431,6 +448,15 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
         seen.add(p);
       }
       const branch = await workBranch(app, user);
+      // The owner's plan: a paused app takes no changes; a save to main starts a build, so
+      // it counts against the day's builds; and the code has a size it may not pass.
+      if (app.suspended) fail(`${app.name} is paused: ${app.suspended.reason}. It can be changed again once ${app.createdBy} has a plan.`);
+      const lim = ops.limits?.forApp(app);
+      if (lim) {
+        const over = branch === 'main' ? ops.limits.buildRefusal(app) : null;
+        if (over) fail(`Not saved. ${over} Tell the person; don't retry until then.`);
+        if (lim.repoMb != null && app.usage?.repoKb > lim.repoMb * 1024 && files.length) fail(`Not saved. ${app.name}'s code is ${Math.round(app.usage.repoKb / 1024)} MB, over the ${lim.repoMb} MB its plan allows. Delete files it doesn't need (large pictures, data, build output) in a change that only deletes, then save again.`);
+      }
       let standing = { behind: 0 };
       if (branch !== 'main') {
         if (!app.review.liveSha) fail('Review is on but the app has no live version yet. Ask its owner to check the app on the App Factory website.');
@@ -462,6 +488,7 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
       for (const f of out) remember(user, app, branch, f.path, done.blobs?.[f.path]);
       for (const p of deletes) remember(user, app, branch, p, null);
       review.forget?.(app.slug);
+      if (!done.unchanged && branch === 'main') await ops.limits?.countBuild(app);
       if (done.unchanged) return { app: app.slug, branch, saved: false, note: 'Nothing changed: the files already had that content.' };
       return {
         app: app.slug, branch, saved: true, change: done.sha.slice(0, 7), written: out.map((f) => f.path), deleted: deletes,

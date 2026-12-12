@@ -87,6 +87,16 @@ export function createDatabases({ cfg, coolify, connect = pgConnect, newPassword
       }
     },
 
+    // Over its plan's database space: new connections can read but not write, and the
+    // app's open connections are closed so that takes effect now. `on: false` undoes it.
+    async setReadOnly(name, on) {
+      const id = ident(name);
+      await withAdmin(async (db) => {
+        await db.query(on ? `ALTER ROLE ${id} SET default_transaction_read_only = on` : `ALTER ROLE ${id} RESET default_transaction_read_only`);
+        await db.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()', [name]);
+      });
+    },
+
     // Newest backup run that Coolify reports for the Postgres server, if it will say.
     async lastBackup() {
       if (!cfg.coolifyDatabaseUuid) return null;

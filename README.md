@@ -239,13 +239,71 @@ The same code runs a second App Factory for people outside eWATER. Nothing chang
 
 ## Paid plans and the sales page
 
-With `STRIPE_SECRET_KEY` and `PLANS` set, anyone Google has verified can sign in, but until they have a plan they see only the plans. Choosing one opens Stripe Checkout with their Google email fixed. Stripe's signed webhook (`/stripe/webhook`, checked with `STRIPE_WEBHOOK_SECRET`) records the plan, and from then on the website, the gate and the connector let them in, with the plan's app limit. A cancelled or unpaid subscription takes the plan away at once. **Manage billing** on the home page opens Stripe's customer portal. People on `ALLOWED_EMAILS` or `ALLOWED_GOOGLE_DOMAINS` are unaffected and keep `MAX_APPS_PER_USER`.
+With `STRIPE_SECRET_KEY` and `PLANS` set, anyone Google has verified can sign in, but until they have a plan they see only the plans. Choosing one opens Stripe Checkout with their Google email fixed. Stripe's signed webhook (`/stripe/webhook`, checked with `STRIPE_WEBHOOK_SECRET`) records the plan, and from then on the website, the gate and the connector let them in, with the plan's limits (below). A cancelled or unpaid subscription takes the plan away at once, and its apps are paused a week later. **Manage billing** on the home page opens Stripe's customer portal. People on `ALLOWED_EMAILS` or `ALLOWED_GOOGLE_DOMAINS` are unaffected and keep `MAX_APPS_PER_USER`.
 
 A paying customer's new app opens for its owner only, so customers don't see each other's apps unless an owner chooses to share.
 
 ## Adding people to an app
 
 With `INVITE_ANYONE` on (the default where `PUBLIC_APPS=true`), an owner can add anyone by email, as an **editor** (changes the app with their Claude) or under **Who can open it**. Being on one of those lists is what lets them sign in: they see and work on what's shared with them, but can't make apps of their own; where they would see **Create app** they see the plans instead. Taken off every list, they're out at once. Each newly added person is emailed what they've been given and how to start, from `EMAIL_FROM` through Resend (`RESEND_API_KEY`), with replies going to the owner. Without a key nobody is emailed, and the owner is shown the link to pass on. One person can send at most 25 invitations a day (admins: no limit).
+
+## Plan limits and the service checks
+
+Each plan has limits, and App Factory enforces them. Starter and Pro are built in (`src/limits.js`); any other plan name in `PLANS` gets Pro's allowances with the app count from `PLANS`.
+
+| | Starter | Pro |
+|---|---|---|
+| Apps | 2 | 5 |
+| Memory per app | 256 MB | 512 MB |
+| CPU per app | 0.5 | 1 |
+| Database per app | 250 MB | 2 GB |
+| Code per app | 50 MB | 200 MB |
+| Builds a day | 20 | 60 |
+| Longest build | 10 minutes | 20 minutes |
+| Editors per app | 1 | 5 |
+| Selected people per app | 10 | 100 |
+| Build queue | normal | goes first |
+| "Built with" line | shown | off |
+
+Change any of them on **/admin/limits** (kept in `DATA_DIR/limits.json`), or with the `PLAN_LIMITS` setting, for example `{"starter":{"memoryMb":384}}`. For Starter and Pro the number of apps comes from here, not from the number in `PLANS`. The price is whatever the plan's Stripe price says. People let in by `ALLOWED_EMAILS` or `ALLOWED_GOOGLE_DOMAINS`, and admins, are not on a plan: they keep `MAX_APPS_PER_USER` and `APP_MEMORY_LIMIT`, and none of this applies to them.
+
+How each limit is enforced:
+
+- **Apps**: creating one more is refused, on the website and through the connector.
+- **Memory and CPU**: set on the app's container in Coolify. When a plan or its limits change, the service checks redeploy the owner's apps with the new values, one app per check.
+- **Database**: over the allowance, the app's database login becomes read-only and the owner is emailed; under 90% of it, writable again.
+- **Code**: the repo's size is read from GitHub about once an hour; over the allowance, the connector refuses saves that add files.
+- **Builds a day**: builds App Factory starts (Redeploy, Retry, the connector's `deploy` and saves to `main`) are counted against the app's owner. A push made straight to GitHub isn't counted.
+- **Longest build**: a build still running is cancelled in Coolify and the app marked failed.
+- **Editors, selected people, public apps**: refused when the owner adds one too many.
+
+### The build queue
+
+Building is the heaviest thing the server does, so `MAX_CONCURRENT_BUILDS` (default 1) builds run at once and the rest show **Queued** until their turn, Pro before Starter. A build is also held back, for at most 10 minutes, while the server has less than `BUILD_MIN_FREE_MB` of memory free or less than `DISK_MIN_FREE_GB` of disk. The queue covers builds App Factory starts. Pushes made straight to GitHub are built by Coolify itself: set **Servers → your server → Concurrent builds** to 1 in Coolify so those queue too.
+
+### Capacity
+
+Memory is promised to apps by their limits. The server can promise `(its memory - CAPACITY_RESERVE_MB) x CAPACITY_OVERCOMMIT`: by default 1536 MB is kept back for Coolify, the proxy, the database server and one build, and the rest is promised 1.5 times over, because apps rarely use their whole limit at once. On a 4 GB server that is about 3.5 GB: 13 Starter apps, or 6 Pro apps. When it is full, or the disk is low, creating an app is refused and **choosing a plan is refused before Stripe is opened**, so nobody pays for an app there is no room to run. /admin/limits shows how full the server is. To add room, move to a bigger server (and raise nothing else), or raise `CAPACITY_OVERCOMMIT` if the apps turn out to use little.
+
+App Factory can't see how much memory each app really uses, only its limit: Coolify's server metrics show actual use.
+
+### When a plan ends
+
+The person loses access at once, as before. `SUSPEND_AFTER_DAYS` (default 7) later their apps are **paused**: stopped in Coolify, with a "paused" page at their address. Nothing is deleted. A new plan starts them again within a few minutes. `0` never pauses. If the plans can't be read from Stripe's records, the checks stop rather than guess.
+
+### The "Built with" line
+
+On plans with it, a small grey line, `Built with https://AppFactory.Build` (the words after "Built with" are `BADGE_TEXT`), is added at the top of every page of the app, linking to the sales page with `?ref=app-<name>`. The app's code can't remove it, because it is added outside the app: the gate writes a second route for the app (`af--b-<app>.yml` in the proxy folder) that sends page loads, meaning `GET` requests that ask for `text/html`, through App Factory, which fetches the page from the app and adds the line (`src/badge.js`). API calls, pictures, scripts, form posts and web sockets go straight to the app as before. The sign-in gate runs in front of both routes. The service checks add or remove the route when the owner's plan changes.
+
+The route's rule uses Traefik 3's `HeaderRegexp`. On a proxy that doesn't accept it the route is ignored: the app works, without the line.
+
+## Sharing
+
+Every live app has a **Share** button: on a phone it opens the phone's share sheet, elsewhere a panel with the link, Copy, WhatsApp, X, LinkedIn, Facebook and Email. The message carries the sharer's own link to the sales page (`?ref=u-<code>`), and the home page has a **Share AppFactory.build** button with the same link. A visitor's code is kept through sign-in and passed to Stripe with the checkout, and /admin/limits lists visits and plans bought for each code, including each app's "Built with" line.
+
+## Claude and OpenAI
+
+App Factory is an MCP server, so it works with any AI tool that takes MCP connectors. The pages name two and give the steps for each: **Claude** (Settings → Connectors → Add custom connector) and **ChatGPT from OpenAI** (Settings → Apps & Connectors → Developer mode → Create, with OAuth). Each app has **Build with Claude** (opens Claude Code on the repo) and **Build it with OpenAI** (opens ChatGPT with a first message that tells it to use the connector). If `CONNECTOR_ALLOWED_HOSTS` is set, it must include `chatgpt.com` for ChatGPT to connect.
 
 `MARKETING_HOST` (for example `appfactory.build`) shows the sales home page on that address; add the address to App Factory's domains in Coolify. Every price on it is read from Stripe; with no plans set it says plans are on their way.
 

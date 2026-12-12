@@ -1,4 +1,5 @@
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, missingSettings, emailAllowed, emailInvited } from './config.js';
@@ -9,7 +10,11 @@ import { createGitHub } from './github.js';
 import { createCoolify } from './coolify.js';
 import { createRegistry } from './registry.js';
 import { createProvisioner, toSlug, validateSlug, isActive } from './provision.js';
-import { loginPage, homePage, adminPage, errorPage, connectPage, guidancePage, setBrand, plansPage, landingPage } from './views.js';
+import { loginPage, homePage, adminPage, errorPage, connectPage, guidancePage, setBrand, plansPage, landingPage, limitsPage } from './views.js';
+import { createLimits, FIELDS } from './limits.js';
+import { createBuildQueue } from './queue.js';
+import { createBadge } from './badge.js';
+import { createService } from './service.js';
 import { createGate, safePath, parseOpenPaths, parseAccess, canOpen, openToAll } from './gate.js';
 import { createEditors } from './editors.js';
 import { createGithubOAuth } from './github-oauth.js';
@@ -23,6 +28,8 @@ import { createMailer } from './mailer.js';
 
 const SESSION_COOKIE = 'af_session';
 const LOGIN_COOKIE = 'af_login';
+const REF_COOKIE = 'af_ref';
+const REF_RE = /^[a-z0-9-]{1,48}$/;
 const SESSION_HOURS = 12;
 
 async function readForm(req, limit = 32 * 1024) {
@@ -68,15 +75,32 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   registry.refresh?.().catch(() => {});
   const mailer = deps.mailer || createMailer({ cfg, log: deps.log || console, ...(deps.mailFetch ? { fetchImpl: deps.mailFetch } : {}) });
   const google = deps.google || createGoogleAuth(cfg);
-  const gate = deps.gate || createGate({ cfg, registry, log: deps.log || console });
+  // What each plan may use, the build queue, and the "Built with" line (src/limits.js).
+  const limits = deps.limits || createLimits({ cfg, billing, registry, log: deps.log || console, ...(deps.host ? { host: deps.host } : {}) });
+  billing.onReferral = (ref) => limits.countRef(ref, 'signups');
+  const queue = deps.queue || createBuildQueue({
+    max: cfg.maxConcurrentBuilds,
+    log: deps.log || console,
+    // Hold a build back while the server is short of memory or disk.
+    async canStart() {
+      if (!billing.enabled()) return null;
+      const c = await limits.capacity();
+      if (c.diskLow) return `the server has only ${c.host.diskFreeGb} GB of disk free`;
+      if (c.host.availableMb < cfg.buildMinFreeMb) return 'the server is busy';
+      return null;
+    },
+  });
+  const gate = deps.gate || createGate({ cfg, registry, log: deps.log || console, wantsBadge: (app) => billing.enabled() && limits.forApp(app).kind === 'plan' && !!limits.forApp(app).badge });
+  const badge = createBadge({ cfg, registry, limits, log: deps.log || console, ...(deps.appAddress ? { address: (app) => { const u = new URL(deps.appAddress(app)); return { host: u.hostname, port: Number(u.port) }; } } : {}) });
   let review;
   const editors = createEditors({ cfg, github, registry, log: deps.log || console, onAccess: (app, login) => review?.ensureBranch(app, login) });
   const ghOAuth = deps.ghOAuth || createGithubOAuth(cfg);
   const GH_COOKIE = 'af_gh';
   const guidance = deps.guidance || createGuidance({ cfg, log: deps.log || console, ...(deps.guidanceClone ? { clone: deps.guidanceClone } : {}) });
-  const provisioner = deps.provisioner || createProvisioner({ cfg, github, coolify, registry, gate, guidance, log: deps.log || console, ...deps.provisionerOptions });
+  const provisioner = deps.provisioner || createProvisioner({ cfg, github, coolify, registry, gate, guidance, limits, queue, log: deps.log || console, ...deps.provisionerOptions });
   review = createReview({ cfg, github, coolify, registry, provisioner, log: deps.log || console });
   const databases = deps.databases || createDatabases({ cfg, coolify, ...(deps.databaseConnect ? { connect: deps.databaseConnect } : {}) });
+  const service = createService({ cfg, registry, billing, limits, coolify, databases, github, provisioner, gate, queue, mailer, log: deps.log || console });
   const oauth = deps.oauth || createOAuth({ cfg });
   const secure = cfg.publicUrl.startsWith('https://');
   const secret = cfg.sessionSecret;
@@ -94,7 +118,14 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   }
   // How many apps this person may own: no limit for admins, MAX_APPS_PER_USER for invited
   // people, the plan's limit for paying members.
-  const maxApps = (user) => (user.isAdmin ? null : emailInvited(cfg, user.email) ? cfg.maxAppsPerUser : billing.planOf(user.email)?.maxApps ?? 0);
+  // (The plan's own number comes from src/limits.js: built in for Starter and Pro,
+  // changeable on /admin/limits.)
+  const maxApps = (user) => (user.isAdmin ? null : limits.forEmail(user.email).apps);
+  // Plans as the pages show them: the price from Stripe, the allowances from the limits.
+  const shownPlans = async () => (await billing.publicPlans()).map((p) => ({ ...p, limits: limits.ofPlan(p.id), maxApps: limits.ofPlan(p.id).apps ?? p.maxApps }));
+  // A share code that doesn't give the person's email away.
+  const refCodeOf = (email) => `u-${crypto.createHmac('sha256', secret).update(`ref:${String(email).toLowerCase()}`).digest('hex').slice(0, 10)}`;
+  const onPlan = (email) => billing.enabled() && limits.forEmail(email).kind === 'plan';
 
   function send(res, status, html, headers = {}) {
     res.writeHead(status, {
@@ -168,8 +199,10 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     const own = billing.enabled() && !emailInvited(cfg, user.email) ? billing.planOf(user.email) : null;
     const plan = own || profile.subscription?.status ? { ...(own || {}), status: profile.subscription?.status || null, max: maxApps(user) } : null;
     // Added to someone's app but no plan: show what a plan gives instead of "Create app".
-    const upsell = maxApps(user) === 0 ? { plans: billing.enabled() ? await billing.publicPlans().catch(() => []) : [], site: cfg.marketingHost ? `https://${cfg.marketingHost}` : '' } : null;
-    send(res, status, homePage({ upsell, user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo, plan }));
+    const upsell = maxApps(user) === 0 ? { plans: billing.enabled() ? await shownPlans().catch(() => []) : [], site: cfg.marketingHost ? `https://${cfg.marketingHost}` : '' } : null;
+    await limits.ready;
+    const allowance = onPlan(user.email) ? { ...limits.forEmail(user.email), buildsToday: limits.buildsToday(user.email) } : null;
+    send(res, status, homePage({ refCode: cfg.publicApps ? refCodeOf(user.email) : '', limitsOf: (a) => limits.forApp(a), allowance, upsell, user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo, plan }));
   }
 
   // The actions behind the website's buttons, shared with the connector (src/mcp.js).
@@ -180,13 +213,20 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     redeploy(app) {
       if (!app.coolifyUuid) return { error: `${app.name} has to finish setting up first.` };
       if (provisioner.isRunning(app.slug)) return { error: `${app.name}: a build or check is already running. Try again when it has finished.` };
+      if (app.suspended) return { error: `${app.name} is paused: ${app.suspended.reason}. It starts again when the owner has a plan.` };
+      const over = limits.buildRefusal(app);
+      if (over) return { error: `${app.name}: ${over}` };
       provisioner.run(app, { rebuild: true }); // rebuilds, then re-checks before marking it live
       return {};
     },
+    limits,
     async setAccess(app, user, mode, emailsText) {
       const parsed = parseAccess(String(mode || ''), emailsText, cfg);
       if (parsed.error) return { error: `${app.name}: ${parsed.error}` };
       const emails = parsed.emails.filter((e) => e !== app.createdBy);
+      const l = limits.forApp(app);
+      if (parsed.mode === 'public' && !l.publicApps) return { error: `${app.name}: this plan doesn't include public apps.` };
+      if (l.viewersPerApp != null && emails.length > l.viewersPerApp) return { error: `${app.name}: this plan lets you choose up to ${l.viewersPerApp} people for an app, and that is ${emails.length}.${l.plan === 'starter' ? ' Pro allows more.' : ''}` };
       const before = app.access?.mode === 'selected' ? app.access.emails || [] : [];
       // "Selected people" with only the owner listed is the same as "Only me".
       app.access = { mode: parsed.mode === 'selected' && !emails.length ? 'owner' : parsed.mode, emails, by: user.email, at: new Date().toISOString() };
@@ -240,6 +280,14 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     const limit = maxApps(user);
     if (limit !== null && all.filter((a) => a.createdBy === user.email).length >= limit) {
       return fail(limit ? `Your plan allows ${limit} app${limit === 1 ? '' : 's'}, and you have that many. Remove one you no longer need${billing.enabled() ? ', or move to a bigger plan' : ''}.` : `Choose a plan to start making apps${cfg.marketingHost ? `: https://${cfg.marketingHost}` : ''}.`);
+    }
+    // Is there room on the server for one more app of this plan?
+    if (onPlan(user.email)) {
+      const full = await limits.roomRefusal(limits.forEmail(user.email).memoryMb);
+      if (full) {
+        (deps.log || console).error?.(`[capacity] ${user.email} could not make an app: ${full}`);
+        return fail(`${full} right now, so new apps are paused for a short while. We're adding room; please try again later. Your existing apps aren't affected.`);
+      }
     }
     const missing = missingSettings(cfg);
     if (missing.length) return fail(`App Factory isn't set up yet (missing ${missing.join(', ')}). Ask an admin.`);
@@ -346,6 +394,11 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     const url = new URL(req.url, cfg.publicUrl);
     const p = url.pathname;
 
+    // A page of an app whose plan shows the "Built with" line: the proxy sends those
+    // here (see badge.js and the gate's second route). Fetched from the app, line added.
+    const pageOf = await badge.appFor(req.headers.host);
+    if (pageOf) return badge.proxy(req, res, pageOf);
+
     if (p === '/health') {
       res.writeHead(200, { 'content-type': 'text/plain' });
       return res.end('ok');
@@ -370,9 +423,12 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     if (cfg.marketingHost && host === cfg.marketingHost && p !== '/icon.svg' && p !== '/favicon.ico') {
       if (req.method === 'GET' && p === '/') {
         let plans = [];
-        try { plans = await withTimeout(billing.publicPlans(), 8000); } catch { /* shown as "coming soon" */ }
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'x-frame-options': 'DENY', 'x-content-type-options': 'nosniff', 'cache-control': 'public, max-age=300' });
-        return res.end(landingPage({ cfg, plans }));
+        try { plans = await withTimeout(shownPlans(), 8000); } catch { /* shown as "coming soon" */ }
+        // Arrived from a share link or a "Built with" line: counted, and carried to sign-up.
+        const ref = REF_RE.test(url.searchParams.get('ref') || '') ? url.searchParams.get('ref') : '';
+        if (ref) limits.ready.then(() => limits.countRef(ref, 'visits'));
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'x-frame-options': 'DENY', 'x-content-type-options': 'nosniff', 'cache-control': ref ? 'private, no-store' : 'public, max-age=300' });
+        return res.end(landingPage({ cfg, plans, ref }));
       }
       res.writeHead(302, { location: `${cfg.publicUrl}${p}${url.search}` });
       return res.end();
@@ -396,8 +452,9 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       const state = randomId();
       const nonce = randomId();
       const next = safePath(url.searchParams.get('next') || '/');
+      const ref = url.searchParams.get('ref') || new URL(next, cfg.publicUrl).searchParams.get('ref') || '';
       return redirect(res, google.authUrl({ state, nonce }), {
-        'set-cookie': cookie(LOGIN_COOKIE, sign(secret, { state, nonce, next }, 600), { maxAge: 600, secure }),
+        'set-cookie': [cookie(LOGIN_COOKIE, sign(secret, { state, nonce, next }, 600), { maxAge: 600, secure }), ...(REF_RE.test(ref) ? [cookie(REF_COOKIE, ref, { maxAge: 30 * 86400, secure })] : [])],
       });
     }
     if (p === '/auth/callback' && req.method === 'GET') {
@@ -466,9 +523,17 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     // return from Checkout is confirmed with Stripe before anything changes.
     if (billing.enabled() && req.method === 'GET' && p === '/billing/start') {
       try {
-        return redirect(res, await billing.checkoutUrl(user, String(url.searchParams.get('plan') || '')));
+        const planId = String(url.searchParams.get('plan') || '').toLowerCase();
+        // Don't take money for apps the server has no room to run.
+        const full = billing.plans().some((x) => x.id === planId) && !billing.isMember(user.email) ? await limits.roomRefusal(limits.ofPlan(planId).memoryMb) : null;
+        if (full) {
+          (deps.log || console).error?.(`[capacity] ${user.email} could not start the ${planId} plan: ${full}`);
+          return send(res, 503, plansPage({ user, cfg, plans: await shownPlans().catch(() => []), error: 'We\'re full right now, so new plans are paused for a short while. You haven\'t been charged. Please try again soon.' }));
+        }
+        const ref = [url.searchParams.get('ref'), parseCookies(req.headers.cookie)[REF_COOKIE]].find((x) => REF_RE.test(x || '')) || '';
+        return redirect(res, await billing.checkoutUrl(user, planId, ref));
       } catch (e) {
-        return send(res, e.status || 502, plansPage({ user, cfg, plans: await billing.publicPlans().catch(() => []), error: e.message }));
+        return send(res, e.status || 502, plansPage({ user, cfg, plans: await shownPlans().catch(() => []), error: e.message }));
       }
     }
     if (billing.enabled() && req.method === 'GET' && p === '/billing/success') {
@@ -489,7 +554,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
         return redirect(res, '/', { 'set-cookie': cookie(SESSION_COOKIE, '', { maxAge: 0, secure }) });
       }
       if (req.method === 'GET' && p === '/') {
-        return send(res, 200, plansPage({ user, cfg, plans: await billing.publicPlans().catch(() => []), chosen: url.searchParams.get('plan') }));
+        return send(res, 200, plansPage({ user, cfg, plans: await shownPlans().catch(() => []), chosen: url.searchParams.get('plan') }));
       }
       return redirect(res, '/');
     }
@@ -636,6 +701,10 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       const app = await ownedApp(res, user, em[1], 'manage');
       if (!app) return;
       try {
+        const el = limits.forApp(app).editorsPerApp;
+        if (em[2] === 'add' && el != null && (app.editors || []).length >= el) {
+          return renderHome(res, user, { error: `${app.name}: this plan allows ${el} editor${el === 1 ? '' : 's'} for an app.${limits.forApp(app).plan === 'starter' ? ' Pro allows more.' : ''}`, status: 400 });
+        }
         const err = em[2] === 'add' ? await editors.add(app, form.email, user) : await editors.remove(app, form.email);
         if (err) return renderHome(res, user, { error: `${app.name}: ${err}`, status: 400 });
         if (em[2] === 'add') {
@@ -654,6 +723,11 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       const app = await ownedApp(res, user, slug, action === 'delete' ? 'admin' : 'edit');
       if (!app) return;
       try {
+        if (action === 'retry' || (action === 'redeploy' && app.coolifyUuid)) {
+          if (app.suspended) return renderHome(res, user, { error: `${app.name} is paused: ${app.suspended.reason}. It starts again when the owner has a plan.`, status: 400 });
+          const over = limits.buildRefusal(app);
+          if (over) return renderHome(res, user, { error: `${app.name}: ${over}`, status: 400 });
+        }
         if (action === 'retry') provisioner.run(app);
         if (action === 'redeploy' && app.coolifyUuid) {
           if (provisioner.isRunning(app.slug)) return redirect(res, '/');
@@ -709,6 +783,26 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       return redirect(res, '/admin/guidance?saved=1');
     }
 
+    // Plans, limits and capacity: what each plan may use, and how the server is doing.
+    if (p === '/admin/limits' || p.startsWith('/admin/limits/')) {
+      if (!user.isAdmin) return sendError(res, user, 'Not allowed', 'Admins only.', 403);
+      await limits.ready;
+      const show = async (extra = {}, status = 200) => send(res, status, limitsPage({ user, cfg, fields: FIELDS, plans: limits.planIds().map((id) => limits.ofPlan(id)), overrides: limits.overrides(), report: await service.report(), ...extra }));
+      if (req.method === 'GET' && p === '/admin/limits') return show({ notice: url.searchParams.get('saved') ? 'Saved. Running apps pick up new memory and CPU limits within a few minutes.' : url.searchParams.get('checked') ? 'The checks have run.' : null });
+      if (req.method === 'POST' && p === '/admin/limits/save') {
+        const r = await limits.save(form.plan, form);
+        if (r.error) return show({ error: r.error }, 400);
+        (deps.log || console).info?.(`[limits] ${user.email} changed the ${r.plan} plan's limits`);
+        service.check().catch(() => {});
+        return redirect(res, '/admin/limits?saved=1');
+      }
+      if (req.method === 'POST' && p === '/admin/limits/check') {
+        await service.check();
+        return redirect(res, '/admin/limits?checked=1');
+      }
+      return sendError(res, user, 'Not found', 'There is nothing here.', 404);
+    }
+
     if (p === '/admin' && req.method === 'GET') {
       if (!user.isAdmin) return sendError(res, user, 'Not allowed', 'Admins only.', 403);
       return send(res, 200, adminPage({ user, cfg, missing: missingSettings(cfg), checks: await adminChecks() }));
@@ -726,6 +820,9 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   });
   server.resume = async () => {
     // Rewrites the proxy's sign-in check with this container's current internal address.
+    // Plans first, so each app's route is written for the plan its owner really has.
+    await billing.refresh().catch(() => {});
+    await limits.ready;
     await gate.healAll?.();
     (deps.log || console).info?.(`[gate] proxy asks ${gate.verifyAddress?.()}`);
     await provisioner.resume?.();
@@ -733,9 +830,14 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     guidance.syncAll().catch((e) => (deps.log || console).error?.(`[guidance] ${e.message}`));
     setInterval(() => guidance.syncAll().catch(() => {}), 24 * 3600 * 1000).unref();
     setInterval(() => registry.refresh?.().catch(() => {}), 30 * 1000).unref();
+    // The service checks: plans that ended, limits, database space, the "Built with" line.
+    setTimeout(() => service.check().catch(() => {}), 60 * 1000).unref();
+    setInterval(() => service.check().catch(() => {}), cfg.serviceCheckMinutes * 60 * 1000).unref();
     // People who connected GitHub before App Factory added members: invite them now.
     editors.syncMembers().catch((e) => (deps.log || console).error?.(`[editors] ${e.message}`));
   };
+  server.service = service;
+  server.limits = limits;
   return server;
 }
 

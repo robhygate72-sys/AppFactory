@@ -35,7 +35,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { sign, unsign, parseCookies } from './session.js';
-import { noAccessPage } from './views.js';
+import { noAccessPage, pausedPage } from './views.js';
 import { emailAllowed as allowedIn, accountPhrase, validEmail } from './config.js';
 
 export const APP_COOKIE = 'af_app';
@@ -156,7 +156,7 @@ export function isOpenPath(app, rawUri) {
   return openPathsOf(app).some((p) => raw === p || raw.startsWith(`${p}/`));
 }
 
-export function createGate({ cfg, registry, log = console }) {
+export function createGate({ cfg, registry, log = console, wantsBadge = () => false }) {
   const tokenKey = subkey(cfg.sessionSecret, 'gate-token');
   const cookieKey = subkey(cfg.sessionSecret, 'gate-cookie');
   // Where visitors are sent to sign in: App Factory's public address.
@@ -230,6 +230,12 @@ export function createGate({ cfg, registry, log = console }) {
       return res.end();
     }
 
+    // Paused (its owner's plan has ended): nobody reaches the app, and visitors are told why.
+    if (app.suspended) {
+      res.writeHead(503, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'retry-after': '3600' });
+      return res.end(pausedPage({ app, factoryUrl: gateUrlOf() }));
+    }
+
     // Open paths: no sign-in, and no identity either. The blank headers replace anything
     // the caller sent, so nobody can claim to be a signed-in person on these paths.
     if (isOpenPath(app, req.headers['x-forwarded-uri'])) {
@@ -279,6 +285,9 @@ export function createGate({ cfg, registry, log = console }) {
   const dir = cfg.traefikDir;
   const routeFile = (slug) => path.join(dir, `af-${slug}.yml`);
   const gateFile = () => path.join(dir, 'af-gate.yml');
+  // The "Built with" route of an app whose plan shows the line (see badge.js). App names
+  // never contain "--", so this can't be mistaken for another app's route file.
+  const badgeFile = (slug) => path.join(dir, `af--b-${slug}.yml`);
 
   async function writeAtomic(file, text) {
     const tmp = path.join(dir, `.${path.basename(file)}.${process.pid}.tmp`);
@@ -336,6 +345,34 @@ http:
 `;
   }
 
+  // Page loads (GET requests that ask for HTML) go through App Factory, which adds the
+  // "Built with" line; the longer rule wins over the app's own route for those requests
+  // only. It is a file of its own, so a proxy that can't read it still serves the app.
+  function badgeYaml(app) {
+    const host = new URL(app.url).host;
+    const n = `afb-${app.slug}`;
+    return `# Written by App Factory for ${app.slug}. Do not edit; it is rewritten automatically.
+# Page loads pass through App Factory, which adds the "Built with" line of this app's plan.
+http:
+  routers:
+    ${n}:
+      rule: "Host(\`${host}\`) && Method(\`GET\`) && HeaderRegexp(\`Accept\`, \`text/html\`)"
+      priority: 10000
+      entryPoints:
+        - https
+      service: ${n}
+      middlewares:
+        - af-gate
+      tls:
+        certResolver: letsencrypt
+  services:
+    ${n}:
+      loadBalancer:
+        servers:
+          - url: "${verifyBaseOf()}"
+`;
+  }
+
   return {
     verify,
     loginRedirect,
@@ -346,9 +383,15 @@ http:
     async writeRoute(app) {
       await writeAtomic(gateFile(), gateYaml());
       await writeAtomic(routeFile(app.slug), routeYaml(app));
+      if (wantsBadge(app)) await writeAtomic(badgeFile(app.slug), badgeYaml(app));
+      else await fs.rm(badgeFile(app.slug), { force: true });
     },
     async removeRoute(slug) {
       await fs.rm(routeFile(slug), { force: true });
+      await fs.rm(badgeFile(slug), { force: true });
+    },
+    async badgeRouteExists(slug) {
+      try { await fs.access(badgeFile(slug)); return true; } catch { return false; }
     },
     async routeExists(slug) {
       try { await fs.access(routeFile(slug)); return true; } catch { return false; }

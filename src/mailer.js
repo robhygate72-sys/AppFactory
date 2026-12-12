@@ -35,20 +35,20 @@ export function createMailer({ cfg, fetchImpl = fetch, log = console, now = () =
   const link = (s) => esc(s).replace(/https:\/\/[^\s<]+[^\s<.,)]/g, (u) => `<a href="${u}" style="color:#0B5CAD">${u}</a>`);
 
   const who = (by) => (by.name && by.name !== by.email ? `${by.name} (${by.email})` : by.email);
-  const pitch = () => `Want apps of your own? Describe what you need and Claude builds it, with its own web address and sign-in. See the plans at ${site()}`;
+  const pitch = () => `Want apps of your own? Describe what you need and your AI (Claude or ChatGPT) builds it, with its own web address and sign-in. See the plans at ${site()}`;
 
   const messages = {
     editor: (app, to, by) => ({
       subject: `${by.name || by.email} added you as an editor of ${app.name}`,
       lines: [
         `Hi,`,
-        `${who(by)} has added you as an editor of ${app.name} on ${cfg.orgName}. That means you can change it with Claude.`,
+        `${who(by)} has added you as an editor of ${app.name} on ${cfg.orgName}. That means you can change it with your AI: Claude, or ChatGPT from OpenAI.`,
         `The app: https://${app.slug}.${cfg.appsDomain}`,
         `To start:`,
         [
           `Sign in at ${cfg.publicUrl} with Google, using this address (${to}).`,
-          `On your dashboard, open "Build from your AI chat" and add ${cfg.orgName} to Claude as a connector.`,
-          `Ask Claude to change ${app.name}, for example: "In ${app.slug}, add a search box".`,
+          `On your dashboard, open "Build from your AI chat" and add ${cfg.orgName} as a connector (MCP) in Claude or in ChatGPT. The steps for each are there.`,
+          `Ask your AI to change ${app.name}, for example: "In ${app.slug}, add a search box".`,
         ],
         `As an editor you can change ${app.name}, but you can't create apps of your own.`,
         pitch(),
@@ -69,6 +69,13 @@ export function createMailer({ cfg, fetchImpl = fetch, log = console, now = () =
 
   return {
     enabled,
+    // A notice to an app's owner from the service checks (paused, database full).
+    async notify(to, subject, lines) {
+      if (!enabled()) return false;
+      await send({ to, subject, lines: ['Hi,', ...lines, `${cfg.orgName}`] });
+      log.info?.(`[mail] notice "${subject}" sent to ${to}`);
+      return true;
+    },
     // Tell each newly added person. Never throws: returns { sent: [], notSent: [] } so
     // the owner can be told who still needs the link.
     async invite(kind, app, emails, by) {
