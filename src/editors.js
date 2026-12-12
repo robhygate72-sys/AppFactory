@@ -1,4 +1,4 @@
-import { emailAllowed, whoMaySignIn } from './config.js';
+import { emailAllowed, validEmail, whoMaySignIn } from './config.js';
 
 // Who can change each app's code (and so work on it with their Claude).
 //
@@ -101,7 +101,10 @@ export function createEditors({ cfg, github, registry, log = console, onAccess }
 
     async add(app, email, by) {
       email = norm(email);
-      if (!allowedEmail(email)) return `Only people who can sign in to App Factory (${whoMaySignIn(cfg)}) can be added.`;
+      if (cfg.inviteAnyone ? !validEmail(email) : !allowedEmail(email)) {
+        return cfg.inviteAnyone ? `"${email.slice(0, 80)}" isn't an email address.` : `Only people who can sign in to App Factory (${whoMaySignIn(cfg)}) can be added.`;
+      }
+      if ((app.editors || []).length >= 25) return 'An app can have at most 25 editors.';
       if (norm(app.createdBy) === email) return 'That person already owns this app.';
       if (editorEntry(app, email)) return `${email} is already an editor.`;
       const entry = { email, addedBy: by.email, addedAt: new Date().toISOString(), status: 'pending', githubUser: null, error: null };

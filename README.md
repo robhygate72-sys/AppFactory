@@ -243,6 +243,10 @@ With `STRIPE_SECRET_KEY` and `PLANS` set, anyone Google has verified can sign in
 
 A paying customer's new app opens for its owner only, so customers don't see each other's apps unless an owner chooses to share.
 
+## Adding people to an app
+
+With `INVITE_ANYONE` on (the default where `PUBLIC_APPS=true`), an owner can add anyone by email, as an **editor** (changes the app with their Claude) or under **Who can open it**. Being on one of those lists is what lets them sign in: they see and work on what's shared with them, but can't make apps of their own; where they would see **Create app** they see the plans instead. Taken off every list, they're out at once. Each newly added person is emailed what they've been given and how to start, from `EMAIL_FROM` through Resend (`RESEND_API_KEY`), with replies going to the owner. Without a key nobody is emailed, and the owner is shown the link to pass on. One person can send at most 25 invitations a day (admins: no limit).
+
 `MARKETING_HOST` (for example `appfactory.build`) shows the sales home page on that address; add the address to App Factory's domains in Coolify. Every price on it is read from Stripe; with no plans set it says plans are on their way.
 
 ## Version

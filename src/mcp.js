@@ -539,7 +539,13 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
       const app = await find(user, slug, 'manage');
       const r = await ops.setAccess(app, user, mode, Array.isArray(emails) ? emails.join(',') : emails);
       if (r.error) fail(r.error);
-      return { app: app.slug, who_can_open: accessMode(app), people: accessMode(app) === 'selected' ? [app.createdBy, ...app.access.emails] : undefined };
+      return {
+        app: app.slug,
+        who_can_open: accessMode(app),
+        people: accessMode(app) === 'selected' ? [app.createdBy, ...app.access.emails] : undefined,
+        emailed: r.invited?.sent.length ? r.invited.sent : undefined,
+        not_emailed: r.invited?.notSent.length ? { people: r.invited.notSent, note: `Tell them to open https://${app.slug}.${cfg.appsDomain} and sign in with Google using that address.` } : undefined,
+      };
     },
 
     async set_review(user, { app: slug, on }) {

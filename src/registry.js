@@ -8,6 +8,18 @@ export function createRegistry(dataDir) {
   let cache = null;
   let cacheStamp = '';
   let writing = Promise.resolve();
+  // Everyone an owner has added to an app (an editor, or one of the people chosen to
+  // open it). Being on one of these lists is what lets someone sign in without a plan.
+  let shared = new Set();
+  const norm = (e) => String(e || '').trim().toLowerCase();
+  function index() {
+    const next = new Set();
+    for (const a of Object.values(cache?.apps || {})) {
+      for (const e of a.editors || []) next.add(norm(e.email));
+      if (a.access?.mode === 'selected') for (const e of a.access.emails || []) next.add(norm(e));
+    }
+    shared = next;
+  }
 
   // The file's identity and last change. During a deploy the old and new App Factory
   // share this file for a few seconds, so a copy in memory is used only while the file
@@ -34,10 +46,12 @@ export function createRegistry(dataDir) {
     }
     cache.users ??= {};
     cacheStamp = now;
+    index();
     return cache;
   }
 
   async function save() {
+    index();
     const data = JSON.stringify(cache, null, 2);
     writing = writing.then(async () => {
       await fs.mkdir(dataDir, { recursive: true });
@@ -50,6 +64,11 @@ export function createRegistry(dataDir) {
   }
 
   return {
+    // Has someone added this address to an app? Answers from memory; refresh() re-reads.
+    isShared: (email) => shared.has(norm(email)),
+    async refresh() {
+      await load();
+    },
     async all() {
       const { apps } = await load();
       return Object.values(apps).sort((a, b) => b.createdAt.localeCompare(a.createdAt));

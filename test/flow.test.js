@@ -869,7 +869,8 @@ test('access: the owner limits an app to themselves or to chosen people', async 
   assert.equal((await post(owner.cookie, { csrf: csrfO, mode: 'selected', emails: '' })).status, 400);
   assert.equal((await read()).access.mode, 'owner', 'a refused change changes nothing');
   r = await post(owner.cookie, { csrf: csrfO, mode: 'selected', emails: 'Pat@ewater.services\n d@ewater.services; pat@ewater.services' });
-  assert.equal(r.status, 303);
+  assert.equal(r.status, 200, 'the page says who was emailed');
+  assert.match(await r.text(), /pat@ewater\.services has been added, but emails aren&#39;t switched on yet/);
   assert.deepEqual((await read()).access.emails, ['pat@ewater.services']);
   assert.deepEqual([await open(owner), await open(pat), await open(sam), await open(admin)], [200, 200, 403, 200]);
   r = await verify(host, '/', { cookie: pat.appCookie });
@@ -1066,7 +1067,7 @@ test('editors: owners invite colleagues by eWATER email; access follows once the
   let r = await post(owner, '/apps/shared-tool/editors/add', { csrf: csrfO, email: 'someone@gmail.com' });
   assert.equal(r.status, 400);
   r = await post(owner, '/apps/shared-tool/editors/add', { csrf: csrfO, email: 'Bob@ewater.services' });
-  assert.equal(r.status, 303);
+  assert.equal(r.status, 200, 'the page says whether Bob was emailed');
   let entry = (await read()).apps['shared-tool'].editors[0];
   assert.equal(entry.email, 'bob@ewater.services');
   assert.equal(entry.status, 'needs-github');

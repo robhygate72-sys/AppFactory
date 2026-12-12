@@ -38,6 +38,12 @@ export function loadConfig(env = process.env) {
     stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET || '',
     plans: env.PLANS || '', // "starter=price_123:3, pro=price_456:15" (plan=Stripe price:app limit)
     // The address that shows the sales home page (e.g. appfactory.build). Empty: none.
+    // Emails to people added to an app (Resend, https://resend.com). Off when no key is set.
+    // Owners may add anyone by email (who can then sign in to what's shared with them).
+    // On by default where apps can be public; off on a staff-only App Factory.
+    inviteAnyone: env.INVITE_ANYONE ? env.INVITE_ANYONE === 'true' : env.PUBLIC_APPS === 'true',
+    resendApiKey: env.RESEND_API_KEY || '',
+    emailFrom: env.EMAIL_FROM || '',
     marketingHost: (env.MARKETING_HOST || '').toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''),
     reservedNames: new Set(['www', 'api', 'app', 'apps', 'admin', 'coolify', 'factory', 'mail', 'smtp', 'ftp', 'dashboard', 'auth', 'login', 'status', ...list(env.RESERVED_NAMES)]),
 
@@ -108,7 +114,14 @@ export function emailAllowed(cfg, email) {
   const e = String(email || '').trim().toLowerCase();
   const at = e.split('@');
   if (at.length !== 2 || !at[0] || !at[1]) return false;
-  return emailInvited(cfg, e) || !!cfg.isMember?.(e);
+  return emailInvited(cfg, e) || !!cfg.isMember?.(e) || (!!cfg.inviteAnyone && !!cfg.isShared?.(e));
+}
+
+// A well-formed address that an owner may add to an app. Adding someone is what lets
+// them sign in (to the apps shared with them only), so any address will do.
+export function validEmail(email) {
+  const e = String(email || '').trim().toLowerCase();
+  return e.length <= 254 && /^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(e);
 }
 
 // Let in by the settings (an invited address or an allowed Workspace domain), as

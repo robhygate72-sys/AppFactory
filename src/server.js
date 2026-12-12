@@ -19,6 +19,7 @@ import { createOAuth } from './oauth.js';
 import { createConnector } from './mcp.js';
 import { createGuidance } from './guidance.js';
 import { createAppFetch } from './appfetch.js';
+import { createMailer } from './mailer.js';
 
 const SESSION_COOKIE = 'af_session';
 const LOGIN_COOKIE = 'af_login';
@@ -61,6 +62,11 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   cfg.isMember = (email) => billing.isMember(email);
   cfg.allowGuests = billing.enabled();
   billing.refresh().catch(() => {});
+  // People an owner has added to an app may sign in too: to the apps shared with them,
+  // without being able to make their own until they choose a plan.
+  cfg.isShared = (email) => !!registry.isShared?.(email);
+  registry.refresh?.().catch(() => {});
+  const mailer = deps.mailer || createMailer({ cfg, log: deps.log || console, ...(deps.mailFetch ? { fetchImpl: deps.mailFetch } : {}) });
   const google = deps.google || createGoogleAuth(cfg);
   const gate = deps.gate || createGate({ cfg, registry, log: deps.log || console });
   let review;
@@ -131,6 +137,16 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   // debug it, without being able to publish to it.
   const canPublish = (app, user) => (openToAll(app) ? editors.canManage(app, user) : editors.isOwner(app, user));
 
+  // What the owner sees after adding people: who was emailed, and who still needs telling.
+  function inviteNotice(app, { sent, notSent }, what) {
+    const list = (a) => a.join(', ');
+    const where = what === 'edit' ? `${cfg.publicUrl} (they sign in with Google using that address)` : `https://${app.slug}.${cfg.appsDomain}`;
+    const parts = [];
+    if (sent.length) parts.push(`${app.name}: we've emailed ${list(sent)} with how to ${what === 'edit' ? 'sign in and change it with Claude' : 'open it'}.`);
+    if (notSent.length) parts.push(`${sent.length ? '' : `${app.name}: `}${list(notSent)} ${notSent.length === 1 ? 'has' : 'have'} been added, but ${mailer.enabled() ? "we couldn't email them" : "emails aren't switched on yet"}. Send them this link: ${where}`);
+    return parts.join(' ');
+  }
+
   async function renderHome(res, user, { error, form, status = 200, notice } = {}) {
     const apps = (await registry.all()).filter((a) => canSee(a, user));
     const live = await liveStatuses(apps.filter((a) => a.status === 'ready'));
@@ -149,8 +165,11 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       }),
     );
     const connectorInfo = { url: oauth.resource, connections: await oauth.connections(user.email) };
-    const plan = billing.enabled() && !emailInvited(cfg, user.email) ? { ...(billing.planOf(user.email) || {}), status: profile.subscription?.status || null, max: maxApps(user) } : null;
-    send(res, status, homePage({ user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo, plan }));
+    const own = billing.enabled() && !emailInvited(cfg, user.email) ? billing.planOf(user.email) : null;
+    const plan = own || profile.subscription?.status ? { ...(own || {}), status: profile.subscription?.status || null, max: maxApps(user) } : null;
+    // Added to someone's app but no plan: show what a plan gives instead of "Create app".
+    const upsell = maxApps(user) === 0 ? { plans: billing.enabled() ? await billing.publicPlans().catch(() => []) : [], site: cfg.marketingHost ? `https://${cfg.marketingHost}` : '' } : null;
+    send(res, status, homePage({ upsell, user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo, plan }));
   }
 
   // The actions behind the website's buttons, shared with the connector (src/mcp.js).
@@ -168,10 +187,12 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       const parsed = parseAccess(String(mode || ''), emailsText, cfg);
       if (parsed.error) return { error: `${app.name}: ${parsed.error}` };
       const emails = parsed.emails.filter((e) => e !== app.createdBy);
+      const before = app.access?.mode === 'selected' ? app.access.emails || [] : [];
       // "Selected people" with only the owner listed is the same as "Only me".
       app.access = { mode: parsed.mode === 'selected' && !emails.length ? 'owner' : parsed.mode, emails, by: user.email, at: new Date().toISOString() };
       await registry.put(app);
-      return { app };
+      const added = app.access.mode === 'selected' ? emails.filter((e) => !before.includes(e) && e !== user.email) : [];
+      return { app, invited: added.length ? await mailer.invite('viewer', app, added, user) : null };
     },
     async enableStorage(app, user) {
       if (!app.coolifyUuid) return { error: `${app.name}: the app has to finish setting up first.` };
@@ -214,6 +235,12 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     const description = String(form.description || '').trim().slice(0, 2000);
     const fail = (error) => ({ error });
 
+    // Checked first, so someone without a plan hears that before anything else.
+    const all = await registry.all();
+    const limit = maxApps(user);
+    if (limit !== null && all.filter((a) => a.createdBy === user.email).length >= limit) {
+      return fail(limit ? `Your plan allows ${limit} app${limit === 1 ? '' : 's'}, and you have that many. Remove one you no longer need${billing.enabled() ? ', or move to a bigger plan' : ''}.` : `Choose a plan to start making apps${cfg.marketingHost ? `: https://${cfg.marketingHost}` : ''}.`);
+    }
     const missing = missingSettings(cfg);
     if (missing.length) return fail(`App Factory isn't set up yet (missing ${missing.join(', ')}). Ask an admin.`);
     const gateReady = await gate.proxyFolderReady();
@@ -222,11 +249,6 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     if (bad) return fail(bad);
     if (requireGithub && !githubUser && !user.isAdmin) return fail('Connect your GitHub account first (the button above), so you and your Claude can work on the app.');
     if (await registry.get(slug)) return fail(`There's already an app called ${slug}. Pick another name.`);
-    const all = await registry.all();
-    const limit = maxApps(user);
-    if (limit !== null && all.filter((a) => a.createdBy === user.email).length >= limit) {
-      return fail(limit ? `Your plan allows ${limit} app${limit === 1 ? '' : 's'}, and you have that many. Remove one you no longer need${billing.enabled() ? ', or move to a bigger plan' : ''}.` : 'Choose a plan to start making apps.');
-    }
     try {
       if (await github.getRepo(cfg.githubOwner, slug)) return fail(`A GitHub repo called ${slug} already exists. Pick another name.`);
     } catch (e) {
@@ -584,6 +606,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       if (!app) return;
       const r = await ops.setAccess(app, user, form.mode, form.emails);
       if (r.error) return renderHome(res, user, { error: r.error, status: 400 });
+      if (r.invited) return renderHome(res, user, { notice: inviteNotice(app, r.invited, 'open') });
       return redirect(res, `/#app-${app.slug}`);
     }
 
@@ -615,6 +638,10 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       try {
         const err = em[2] === 'add' ? await editors.add(app, form.email, user) : await editors.remove(app, form.email);
         if (err) return renderHome(res, user, { error: `${app.name}: ${err}`, status: 400 });
+        if (em[2] === 'add') {
+          const to = String(form.email).trim().toLowerCase();
+          return renderHome(res, user, { notice: inviteNotice(app, await mailer.invite('editor', app, [to], user), 'edit') });
+        }
       } catch (e) {
         return sendError(res, user, 'That didn\'t work', e.message, 502);
       }
@@ -705,6 +732,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     // Bring the copies of the admins' template repos up to date, now and once a day.
     guidance.syncAll().catch((e) => (deps.log || console).error?.(`[guidance] ${e.message}`));
     setInterval(() => guidance.syncAll().catch(() => {}), 24 * 3600 * 1000).unref();
+    setInterval(() => registry.refresh?.().catch(() => {}), 30 * 1000).unref();
     // People who connected GitHub before App Factory added members: invite them now.
     editors.syncMembers().catch((e) => (deps.log || console).error?.(`[editors] ${e.message}`));
   };

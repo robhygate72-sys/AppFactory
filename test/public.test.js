@@ -32,12 +32,17 @@ test('listed addresses sign in from any domain; the eWATER instance is unchanged
   assert.equal(ewaterCfg.publicApps, false);
 });
 
-test('"public" is a choice only where PUBLIC_APPS is on, and selected people can be any invited address', () => {
+test('"public" is a choice only where PUBLIC_APPS is on, and owners can choose anyone by email', () => {
   assert.ok(parseAccess('public', '', ewaterCfg).error);
   assert.deepEqual(parseAccess('public', '', publicCfg), { mode: 'public', emails: [] });
   assert.deepEqual(parseAccess('selected', 'friend@outlook.com', publicCfg), { mode: 'selected', emails: ['friend@outlook.com'] });
-  assert.match(parseAccess('selected', 'stranger@gmail.com', publicCfg).error, /can't sign in/);
-  assert.match(parseAccess('selected', 'x@gmail.com', ewaterCfg).error, /isn't an eWATER email address/);
+  assert.deepEqual(parseAccess('selected', 'Stranger@Gmail.com', publicCfg), { mode: 'selected', emails: ['stranger@gmail.com'] });
+  assert.match(parseAccess('selected', 'not-an-address', publicCfg).error, /isn't an email address/);
+  assert.match(parseAccess('selected', 'x@gmail.com', ewaterCfg).error, /isn't an eWATER email address/, 'a staff-only App Factory still takes staff only');
+  // Being chosen is what lets them sign in.
+  const withShared = { ...publicCfg, isShared: (e) => e === 'stranger@gmail.com' };
+  assert.equal(emailAllowed(withShared, 'stranger@gmail.com'), true);
+  assert.equal(emailAllowed(withShared, 'other@gmail.com'), false);
   const app = { access: { mode: 'public' }, createdBy: 'rob@gmail.com' };
   assert.equal(isPublicApp(app, publicCfg), true);
   assert.equal(isPublicApp(app, ewaterCfg), false, 'an app marked public stays behind sign-in where the setting is off');
@@ -258,6 +263,85 @@ test('paid plans: guests see plans only; Stripe signs in members and takes them 
 
   // Invited people are unaffected.
   assert.match(await (await fetch(url, { headers: { cookie: session('rob@gmail.com') } })).text(), /Hi Pat/);
+  srv.close();
+});
+
+test('people added to an app are emailed, may sign in, and are shown plans instead of "Create app"', async (t) => {
+  const { createApp } = await import('../src/server.js');
+  const { csrfToken } = await import('../src/session.js');
+  const os = (await import('node:os')).default;
+  const fs = (await import('node:fs/promises')).default;
+  const path = (await import('node:path')).default;
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'af-invite-'));
+  const demo = { slug: 'demo', name: 'Demo', url: 'https://demo.appfactory.build', createdBy: 'rob@gmail.com', createdAt: new Date().toISOString(), status: 'ready', repo: 'demo', steps: {}, editors: [], access: { mode: 'owner', emails: [] } };
+  await fs.writeFile(path.join(dir, 'apps.json'), JSON.stringify({ apps: { demo }, users: {} }));
+  const mails = [];
+  const mailFetch = async (url, opts) => { mails.push({ url, body: JSON.parse(opts.body), auth: opts.headers.authorization }); return { ok: true, json: async () => ({ id: 'm1' }) }; };
+  const stripeFetch = async (url) => ({ ok: true, json: async () => (String(url).includes('/prices/') ? { unit_amount: 1500, currency: 'gbp', recurring: { interval: 'month' }, nickname: 'Starter' } : {}) });
+  const cfg = loadConfig({ ...base, APPS_DOMAIN: 'appfactory.build', PUBLIC_URL: 'https://factory.appfactory.build', DATA_DIR: dir, ALLOWED_EMAILS: 'rob@gmail.com', ADMIN_EMAILS: 'rob@gmail.com', ORG_NAME: 'AppFactory.build', STRIPE_SECRET_KEY: 'sk_test', PLANS: 'starter=price_A1:3', MARKETING_HOST: 'appfactory.build', RESEND_API_KEY: 're_test', PUBLIC_APPS: 'true' });
+  const srv = createApp(cfg, { log: { info() {}, error() {} }, stripeFetch, mailFetch });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => { srv.closeAllConnections?.(); srv.close(); });
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  const who = (email, name) => ({ cookie: `af_session=${encodeURIComponent(sign(cfg.sessionSecret, { email, name, sid: `s-${email}` }, 3600))}`, csrf: csrfToken(cfg.sessionSecret, `s-${email}`) });
+  const rob = who('rob@gmail.com', 'Rob Hygate');
+  const jo = who('jo@gmail.com', 'Jo');
+  const post = (as, p, fields) => fetch(`${url}${p}`, { method: 'POST', redirect: 'manual', headers: { cookie: as.cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ csrf: as.csrf, ...fields }) });
+  const page = async (as) => (await fetch(url, { headers: { cookie: as.cookie } })).text();
+
+  // Before being added, Jo is a guest who sees the plans.
+  assert.match(await page(jo), /Choose a plan/);
+
+  // Rob adds Jo as an editor: Jo is emailed how to start, from App Factory, replies to Rob.
+  let html = await (await post(rob, '/apps/demo/editors/add', { email: 'Jo@Gmail.com' })).text();
+  assert.match(html, /we&#39;ve emailed jo@gmail.com/);
+  assert.equal(mails.length, 1);
+  const m = mails[0];
+  assert.equal(m.url, 'https://api.resend.com/emails');
+  assert.equal(m.auth, 'Bearer re_test');
+  assert.deepEqual(m.body.to, ['jo@gmail.com']);
+  assert.equal(m.body.reply_to, 'rob@gmail.com');
+  assert.match(m.body.from, /hello@appfactory\.build/);
+  assert.match(m.body.subject, /Rob Hygate added you as an editor of Demo/);
+  assert.match(m.body.text, /Sign in at https:\/\/factory\.appfactory\.build with Google, using this address \(jo@gmail\.com\)/);
+  assert.match(m.body.text, /can't create apps of your own/);
+  assert.match(m.body.text, /https:\/\/appfactory\.build/);
+  assert.match(m.body.html, /<a href="https:\/\/demo\.appfactory\.build"/);
+
+  // Jo can now sign in: the app is listed, there's no "Create app", and the plans are offered.
+  html = await page(jo);
+  assert.doesNotMatch(html, /Choose a plan,/);
+  assert.match(html, /Apps you can edit/);
+  assert.match(html, /Make apps of your own/);
+  assert.match(html, /billing\/start\?plan=starter/);
+  assert.doesNotMatch(html, /Create app/);
+  assert.equal(emailAllowed(cfg, 'jo@gmail.com'), true);
+  // ...and can't make an app.
+  html = await (await post(jo, '/apps', { name: 'mine', description: 'x' })).text();
+  assert.match(html, /Choose a plan to start making apps/);
+
+  // Rob shares the app with Amy (to open, not edit): Amy is emailed the app's address.
+  html = await (await post(rob, '/apps/demo/access', { mode: 'selected', emails: 'amy@outlook.com, jo@gmail.com' })).text();
+  const amy = mails.find((x) => x.body.to[0] === 'amy@outlook.com');
+  assert.match(amy.body.subject, /Rob Hygate shared Demo with you/);
+  assert.match(amy.body.text, /Open it at https:\/\/demo\.appfactory\.build/);
+  assert.equal(mails.length, 3, 'Jo is emailed again only as someone who can open it');
+  // Saving the same list again emails nobody.
+  await post(rob, '/apps/demo/access', { mode: 'selected', emails: 'amy@outlook.com, jo@gmail.com' });
+  assert.equal(mails.length, 3);
+
+  // Removing Jo as editor and viewer: out again.
+  await post(rob, '/apps/demo/editors/remove', { email: 'jo@gmail.com' });
+  await post(rob, '/apps/demo/access', { mode: 'selected', emails: 'amy@outlook.com' });
+  assert.match(await page(jo), /Choose a plan/);
+  assert.equal(emailAllowed(cfg, 'jo@gmail.com'), false);
+
+  // With email off, the owner is told to pass the link on.
+  cfg.resendApiKey = '';
+  html = await (await post(rob, '/apps/demo/editors/add', { email: 'sam@gmail.com' })).text();
+  assert.match(html, /emails aren&#39;t switched on yet. Send them this link: https:\/\/factory\.appfactory\.build/);
+  assert.equal(mails.length, 3);
   srv.close();
 });
 

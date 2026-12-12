@@ -174,11 +174,11 @@ function editorsSection(app, { user, cfg }) {
 <form method="post" action="/apps/${esc(app.slug)}/editors/remove" style="margin:0" onsubmit="return confirm('Remove ${esc(e.email)}? They lose access to the code straight away.')"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><input type="hidden" name="email" value="${esc(e.email)}"><button class="danger small">Remove</button></form></div></div>`)
     .join('');
   return `<details${(app.editors || []).length ? ' open' : ''}><summary>Editors (${(app.editors || []).length}) — people who can change this app with their Claude</summary>
-<p class="meta" style="margin:8px 0">Owner: <b>${esc(app.createdBy)}</b>. Editors can change the code and redeploy, but can't add or remove people.</p>
+<p class="meta" style="margin:8px 0">Owner: <b>${esc(app.createdBy)}</b>. Editors can change the code and redeploy, but can't add or remove people.${cfg.inviteAnyone ? ' Anyone you add can sign in to work on it (not to make apps of their own) and is emailed how to start.' : ''}</p>
 ${list}
 <form method="post" action="/apps/${esc(app.slug)}/editors/add" class="row" style="margin-top:8px;align-items:center">
 <input type="hidden" name="csrf" value="${esc(user.csrf)}">
-<input name="email" type="email" required placeholder="colleague@${esc(cfg.allowedDomains[0] || 'example.com')}" style="flex:3">
+<input name="email" type="email" required placeholder="${cfg.inviteAnyone ? 'name@example.com' : `colleague@${esc(cfg.allowedDomains[0] || 'example.com')}`}" style="flex:3">
 <button style="flex:0 0 auto;min-width:0">Add editor</button></form></details>`;
 }
 
@@ -404,7 +404,7 @@ export function connectPage({ user, cfg, request, q }) {
   });
 }
 
-export function homePage({ user, cfg, apps, live, error, notice, form = {}, missing = [], profile = {}, waiting = [], perms, reviews = {}, storageReady = false, connector = null, plan = null }) {
+export function homePage({ user, cfg, apps, live, error, notice, form = {}, missing = [], profile = {}, waiting = [], perms, reviews = {}, storageReady = false, connector = null, plan = null, upsell = null }) {
   const busy = apps.some((a) => ['queued', 'provisioning', 'building', 'checking'].includes(a.status));
   const mine = apps.filter((a) => a.createdBy === user.email);
   const editing = apps.filter((a) => a.createdBy !== user.email && (a.editors || []).some((e) => e.email === user.email));
@@ -415,13 +415,15 @@ export function homePage({ user, cfg, apps, live, error, notice, form = {}, miss
     user,
     refresh: busy ? 5 : 0,
     body: `<h1>Hi ${esc(user.name.split(' ')[0])}</h1>
-<p class="lead">Name your app and App Factory gives it a web address, a GitHub repo, and automatic deploys. Then you build it with Claude.</p>
+${upsell
+    ? `<p class="lead">${editing.length ? `You can change ${editing.length === 1 ? esc(editing[0].name) : `${editing.length} apps`} with Claude: open <b>Build from your AI chat</b> below to connect it. ` : ''}${others.length ? 'Apps shared with you are under <b>Others\' apps</b>.' : ''}</p>`
+    : '<p class="lead">Name your app and App Factory gives it a web address, a GitHub repo, and automatic deploys. Then you build it with Claude.</p>'}
 ${notice ? `<div class="note" style="margin-bottom:14px">${esc(notice)}</div>` : ''}
 ${plan ? `<form method="post" action="/billing/portal" class="meta" style="margin:-8px 0 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><input type="hidden" name="csrf" value="${esc(user.csrf)}">Plan: <b>${esc(plan.id ? plan.id.charAt(0).toUpperCase() + plan.id.slice(1) : 'none')}</b>${plan.max !== null ? ` · up to ${esc(plan.max)} app${plan.max === 1 ? '' : 's'}` : ''}${plan.status === 'past_due' ? ' · <span style="color:var(--bad)">payment failed, update your card</span>' : ''} <button class="ghost small">Manage billing</button></form>` : ''}
 ${githubBox({ user, cfg, profile, waiting })}
 ${connectorBox({ user, connector })}
 ${missing.length ? `<div class="err">App Factory isn't fully set up yet. Missing settings: ${missing.map(esc).join(', ')}.</div>` : ''}
-<div class="card"><form method="post" action="/apps" id="f">
+${upsell ? `${error ? `<div class="err">${esc(error)}</div>` : ''}${upsellCard(upsell, user)}` : `<div class="card"><form method="post" action="/apps" id="f">
 <input type="hidden" name="csrf" value="${esc(user.csrf)}">
 ${error ? `<div class="err">${esc(error)}</div>` : ''}
 <label for="name">App name <small>e.g. tap_placement</small></label>
@@ -430,7 +432,7 @@ ${error ? `<div class="err">${esc(error)}</div>` : ''}
 <label for="description">What should it do? <small>Claude reads this first</small></label>
 <textarea id="description" name="description" maxlength="2000" placeholder="A map of tap locations where field staff can propose new tap sites…">${esc(form.description)}</textarea>
 <div style="margin-top:14px">${(profile.verified && profile.githubUser) || user.isAdmin ? '<button>Create app</button>' : '<button disabled style="opacity:.5;cursor:not-allowed">Create app</button> <span class="meta">Connect GitHub first</span>'}</div>
-</form></div>
+</form></div>`}
 <script>
 const n=document.getElementById('name'),pv=document.getElementById('pv');
 const slug=v=>v.trim().toLowerCase().replace(/[\\s_.]+/g,'-').replace(/[^a-z0-9-]/g,'').replace(/-+/g,'-').replace(/^-|-$/g,'');
@@ -612,6 +614,14 @@ const money = (p) => {
 };
 const per = (p) => (p.interval ? ` / ${p.interval}` : '');
 const planName = (p) => (p.name || p.id).replace(/^./, (c) => c.toUpperCase());
+
+// For someone added to others' apps but on no plan: what a plan gives them.
+function upsellCard({ plans = [], site = '' }, user) {
+  return `<style>${planCss}</style><div class="card"><h3 style="margin:0 0 6px">Make apps of your own</h3>
+<p style="margin:0 0 12px">You've been added to apps other people own, so you can sign in, but you can't create apps yet. With a plan, you describe what you need and Claude builds it, with its own web address, sign-in and automatic deploys.</p>
+${plans.length ? `<div class="plans">${planCards(plans, { action: (p) => `/billing/start?plan=${encodeURIComponent(p.id)}` })}</div>` : site ? `<p><a class="btn" href="${esc(site)}">See the plans</a></p>` : '<p class="meta">Ask an admin if you need to make apps of your own.</p>'}
+</div>`;
+}
 
 function planCards(plans, { action, chosen, cta = 'Choose' }) {
   return plans.map((p, i) => {

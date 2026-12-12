@@ -36,7 +36,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { sign, unsign, parseCookies } from './session.js';
 import { noAccessPage } from './views.js';
-import { emailAllowed as allowedIn, accountPhrase } from './config.js';
+import { emailAllowed as allowedIn, accountPhrase, validEmail } from './config.js';
 
 export const APP_COOKIE = 'af_app';
 
@@ -105,6 +105,11 @@ export function parseAccess(mode, emailsInput, cfg) {
   const emails = [];
   for (const raw of String(emailsInput || '').split(/[\s,;]+/).filter(Boolean)) {
     const e = raw.toLowerCase();
+    if (cfg.inviteAnyone) {
+      if (!validEmail(e)) return { error: `"${raw.slice(0, 80)}" isn't an email address.` };
+      if (!emails.includes(e)) emails.push(e);
+      continue;
+    }
     const at = e.split('@');
     if (at.length !== 2 || !/^[a-z0-9._%+-]+$/.test(at[0]) || !allowedIn(cfg, e)) {
       const domains = cfg.allowedDomains.map((d) => '@' + d).join(', ');
