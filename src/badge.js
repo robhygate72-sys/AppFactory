@@ -52,7 +52,11 @@ export function createBadge({ cfg, registry, limits, address = (app) => ({ host:
   async function appFor(rawHost) {
     const host = String(rawHost || '').toLowerCase().replace(/:\d+$/, '');
     const suffix = `.${cfg.appsDomain}`;
-    if (!cfg.appsDomain || !host.endsWith(suffix)) return null;
+    if (!cfg.appsDomain || !host.endsWith(suffix)) {
+      // An app's own domain (a plan that allows one).
+      const own = registry.forDomain?.(host);
+      return own?.coolifyUuid && limits?.forApp(own).customDomains ? own : null;
+    }
     const slug = host.slice(0, -suffix.length);
     if (!/^[a-z0-9-]+$/.test(slug)) return null;
     const app = await registry.get(slug);

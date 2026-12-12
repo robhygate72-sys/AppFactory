@@ -123,6 +123,8 @@ export function createCoolify(cfg) {
     listDeployments: (uuid) => api('GET', `/deployments/applications/${uuid}?skip=0&take=5`),
     // Stops the app's container (its code, settings and database are kept).
     stopApp: (uuid) => api('POST', `/applications/${uuid}/stop`),
+    // Starts the app's container again from the image it already has, without building.
+    restartApp: (uuid) => api('POST', `/applications/${uuid}/restart`),
     // Stops a build that is still running. Older Coolify versions have no such call.
     async cancelDeployment(deploymentUuid) {
       try {

@@ -262,6 +262,13 @@ Each plan has limits, and App Factory enforces them. Starter and Pro are built i
 | Longest build | 10 minutes | 20 minutes |
 | Editors per app | 1 | 5 |
 | Selected people per app | 10 | 100 |
+| Requests a month per app | 200,000 | 2,000,000 |
+| Sleep when idle | after 60 minutes | never |
+| Own domain | no | yes |
+| Connectors and webhooks (open paths) | no | yes |
+| AI connector calls a minute | 60 | 120 |
+| Log lines the AI can read | 100 | 500 |
+| Support reply | 72 hours | 24 hours |
 | Build queue | normal | goes first |
 | "Built with" line | shown | off |
 
@@ -276,6 +283,12 @@ How each limit is enforced:
 - **Builds a day**: builds App Factory starts (Redeploy, Retry, the connector's `deploy` and saves to `main`) are counted against the app's owner. A push made straight to GitHub isn't counted.
 - **Longest build**: a build still running is cancelled in Coolify and the app marked failed.
 - **Editors, selected people, public apps**: refused when the owner adds one too many.
+- **Requests a month**: the gate counts every request to an app (pages, pictures and API calls alike). The owner is emailed at 80%; at 100% visitors get a "limit reached" page until the 1st, or until the owner moves up.
+- **Sleep when idle**: an app nobody has asked for in that long is stopped, which frees its memory (an app that is asleep counts half towards capacity). The next visitor sees a "waking" page that reloads by itself while Coolify restarts the container from the image it already has, usually well under a minute; if that fails it is redeployed in full. Apps with open paths never sleep. Set it to `none` on /admin/limits to turn sleeping off.
+- **Own domain**: the owner enters a domain on the app's card and points a CNAME at the app's App Factory address. The app's route then answers on both, with its own HTTPS certificate. Moving to a plan without it disconnects the domain; the app keeps its App Factory address.
+- **Connectors and webhooks**: opening paths is refused, and paths already open are closed, on a plan without them.
+- **AI connector calls a minute**, **log lines**: applied in the connector.
+- **Support reply**: shown on the plans, and on the dashboard beside a Help link when `SUPPORT_EMAIL` is set. A promise, not something App Factory enforces.
 
 ### The build queue
 

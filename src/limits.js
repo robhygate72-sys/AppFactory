@@ -24,19 +24,26 @@ export const FIELDS = [
   { key: 'buildMinutes', label: 'Longest build', kind: 'int', min: 2, max: 120, unit: 'minutes', help: 'A build still running after this is stopped.' },
   { key: 'editorsPerApp', label: 'Editors per app', kind: 'int', min: 0, max: 1000, unit: '', help: 'People the owner can add to change an app.' },
   { key: 'viewersPerApp', label: 'Selected people per app', kind: 'int', min: 0, max: 100, unit: '', help: 'Addresses under "Who can open it: selected people".' },
+  { key: 'requestsPerMonth', label: 'Requests a month per app', kind: 'int', min: 1000, max: 1000000000, unit: '', help: 'Every request to the app counts (pages, pictures, API calls). Over this, visitors see a "limit reached" page until next month.' },
+  { key: 'sleepAfterMinutes', label: 'Sleep when idle after', kind: 'int', min: 10, max: 10080, unit: 'minutes', help: 'An app nobody has opened for this long is stopped to free memory, and starts again on the next visit (which waits up to a minute). "none" never sleeps.' },
+  { key: 'connectorCallsPerMinute', label: 'AI connector calls a minute', kind: 'int', min: 10, max: 1000, unit: '', help: 'How fast a customer\'s AI may call App Factory.' },
+  { key: 'logLines', label: 'Log lines', kind: 'int', min: 10, max: 500, unit: 'lines', help: 'How much of the app\'s recent log the AI can read at once.' },
+  { key: 'supportHours', label: 'Support reply within', kind: 'int', min: 1, max: 720, unit: 'hours', help: 'Shown on the plans and the dashboard. A promise, not something App Factory enforces.' },
   { key: 'priority', label: 'Build queue priority', kind: 'int', min: 0, max: 9, unit: '', help: 'Higher goes first when builds are waiting.' },
   { key: 'badge', label: '"Built with" line', kind: 'bool', help: 'Shows a small grey "Built with" line at the top of every page of the app.' },
   { key: 'publicApps', label: 'Public apps', kind: 'bool', help: 'May make an app open to anyone on the web.' },
+  { key: 'customDomains', label: 'Own web address', kind: 'bool', help: 'May put an app on a domain the customer owns (app.theirname.com).' },
+  { key: 'openPaths', label: 'Connectors and webhooks', kind: 'bool', help: 'May have paths opened without sign-in (an admin still opens them).' },
 ];
 
 export const BUILTIN = {
-  starter: { apps: 2, memoryMb: 256, cpus: 0.5, storageMb: 250, repoMb: 50, buildsPerDay: 20, buildMinutes: 10, editorsPerApp: 1, viewersPerApp: 10, priority: 0, badge: true, publicApps: true },
-  pro: { apps: 5, memoryMb: 512, cpus: 1, storageMb: 2000, repoMb: 200, buildsPerDay: 60, buildMinutes: 20, editorsPerApp: 5, viewersPerApp: 100, priority: 1, badge: false, publicApps: true },
+  starter: { apps: 2, memoryMb: 256, cpus: 0.5, storageMb: 250, repoMb: 50, buildsPerDay: 20, buildMinutes: 10, editorsPerApp: 1, viewersPerApp: 10, priority: 0, badge: true, publicApps: true, customDomains: false, openPaths: false, requestsPerMonth: 200000, sleepAfterMinutes: 60, connectorCallsPerMinute: 60, logLines: 100, supportHours: 72 },
+  pro: { apps: 5, memoryMb: 512, cpus: 1, storageMb: 2000, repoMb: 200, buildsPerDay: 60, buildMinutes: 20, editorsPerApp: 5, viewersPerApp: 100, priority: 1, badge: false, publicApps: true, customDomains: true, openPaths: true, requestsPerMonth: 2000000, sleepAfterMinutes: null, connectorCallsPerMinute: 120, logLines: 500, supportHours: 24 },
 };
 // A plan in PLANS with any other name: Pro's allowances, and the app count from PLANS.
 const GENERIC = { ...BUILTIN.pro, apps: null };
 // Not on a plan (invited, or an admin): nothing here limits them.
-const UNLIMITED = Object.fromEntries(FIELDS.map((f) => [f.key, f.kind === 'bool' ? f.key === 'publicApps' : null]));
+const UNLIMITED = Object.fromEntries(FIELDS.map((f) => [f.key, f.kind === 'bool' ? f.key !== 'badge' : null]));
 UNLIMITED.priority = 5;
 
 // Reads one field from a form or a JSON setting. Returns undefined for "not given / bad".
@@ -90,7 +97,9 @@ export function createLimits({ cfg, billing, registry, log = console, now = () =
   const file = path.join(cfg.dataDir, 'limits.json');
   const usageFile = path.join(cfg.dataDir, 'usage.json');
   let saved = {}; // plan id -> overrides from /admin/limits
-  let usage = { builds: {}, refs: {} };
+  let usage = { builds: {}, refs: {}, requests: {} };
+  const lastSeen = new Map(); // app -> when someone last asked for it
+  const started = now();
   let fromEnv = {};
   try {
     const j = JSON.parse(cfg.planLimits || '{}');
@@ -114,7 +123,9 @@ export function createLimits({ cfg, billing, registry, log = console, now = () =
     const s = await readJson(file, {});
     for (const [id, v] of Object.entries(s || {})) saved[id] = cleanProfile(v);
     const u = await readJson(usageFile, {});
-    usage = { builds: u.builds || {}, refs: u.refs || {} };
+    const counted = usage.requests; // counted while the file was being read
+    usage = { builds: u.builds || {}, refs: u.refs || {}, requests: u.requests || {} };
+    for (const [slug, months] of Object.entries(counted)) for (const [m, n] of Object.entries(months)) (usage.requests[slug] ||= {})[m] = (usage.requests[slug][m] || 0) + n;
   })();
 
   // The limits of one plan, by its name in PLANS.
@@ -139,6 +150,7 @@ export function createLimits({ cfg, billing, registry, log = console, now = () =
 
   // ---- builds a day ----
   const day = () => new Date(now()).toISOString().slice(0, 10);
+  const month = () => new Date(now()).toISOString().slice(0, 7);
   const buildsToday = (email) => usage.builds[norm(email)]?.[day()] || 0;
   let saving = Promise.resolve();
   function persistUsage() {
@@ -196,6 +208,32 @@ export function createLimits({ cfg, billing, registry, log = console, now = () =
       return persistUsage();
     },
 
+    // ---- requests a month, and when each app was last asked for ----
+    // Called by the gate for every request to an app.
+    seen(app) {
+      lastSeen.set(app.slug, now());
+      const m = month();
+      const mine = (usage.requests[app.slug] ||= {});
+      mine[m] = (mine[m] || 0) + 1;
+    },
+    requestsThisMonth: (slug) => usage.requests[slug]?.[month()] || 0,
+    // Minutes since anyone asked for the app (since App Factory started, if nobody has).
+    idleMinutes: (slug) => (now() - (lastSeen.get(slug) || started)) / 60000,
+    // Is the app over its plan's requests for this month?
+    overRequests(app) {
+      const l = forApp(app);
+      return l.kind === 'plan' && l.requestsPerMonth != null && (usage.requests[app.slug]?.[month()] || 0) >= l.requestsPerMonth;
+    },
+    // Writes the counts to disk (the service checks call this).
+    flush() {
+      const keep = new Date(now() - 70 * 86400000).toISOString().slice(0, 7);
+      for (const [slug, months] of Object.entries(usage.requests)) {
+        for (const m of Object.keys(months)) if (m < keep) delete months[m];
+        if (!Object.keys(months).length) delete usage.requests[slug];
+      }
+      return persistUsage();
+    },
+
     // ---- referrals: visits to the sales page that came from a share link ----
     countRef(ref, what = 'visits') {
       const r = (usage.refs[ref] ||= { visits: 0, signups: 0 });
@@ -217,8 +255,10 @@ export function createLimits({ cfg, billing, registry, log = console, now = () =
       for (const a of await registry.all()) {
         if (a.suspended) continue;
         apps += 1;
-        committedMb += a.limits?.memoryMb || forApp(a).memoryMb || mbOf(cfg.appMemoryLimit) || 512;
+        // An app that is asleep holds no memory now, but may wake: count half.
+        committedMb += (a.limits?.memoryMb || forApp(a).memoryMb || mbOf(cfg.appMemoryLimit) || 512) * (a.asleep ? 0.5 : 1);
       }
+      committedMb = Math.round(committedMb);
       return { host: h, totalMb, budgetMb, committedMb, freeMb: budgetMb - committedMb, apps, diskLow: h.diskFreeGb != null && h.diskFreeGb < cfg.diskMinFreeGb };
     },
     // Says why not, or null if one more app with this much memory fits.

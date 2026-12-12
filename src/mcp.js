@@ -170,7 +170,9 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
   function throttle(email) {
     const t = now();
     const recent = (calls.get(email) || []).filter((x) => t - x < 60000);
-    if (recent.length >= CALLS_PER_MINUTE) fail('Too many requests in the last minute. Wait a moment and try again.');
+    // The plan sets how fast (people not on a plan keep the default).
+    const most = ops.limits?.forEmail(email).connectorCallsPerMinute || CALLS_PER_MINUTE;
+    if (recent.length >= most) fail('Too many requests in the last minute. Wait a moment and try again.');
     recent.push(t);
     calls.set(email, recent);
   }
@@ -297,6 +299,7 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
     return {
       name: l.plan, apps: l.apps, memory_per_app_mb: l.memoryMb, cpu_per_app: l.cpus, database_per_app_mb: l.storageMb, code_per_app_mb: l.repoMb,
       builds_a_day: l.buildsPerDay, builds_today: email ? ops.limits.buildsToday(email) : undefined, longest_build_minutes: l.buildMinutes,
+      requests_a_month_per_app: l.requestsPerMonth, sleeps_after_idle_minutes: l.sleepAfterMinutes, own_domain: !!l.customDomains, connectors_and_webhooks: !!l.openPaths,
       built_with_line: l.badge ? 'A small grey "Built with" line is added at the top of every page of the app. It is added by App Factory outside the app, so the code can\'t remove it; a plan without it can.' : 'none',
     };
   }
@@ -364,6 +367,9 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
       out.review_before_live = !!app.review?.enabled;
       out.shared_storage = app.database ? 'on (the app has DATABASE_URL)' : databases.configured() ? 'off' : 'not available on this App Factory';
       out.open_paths = app.open?.paths?.length ? { paths: app.open.paths, closed_because: app.open.closed || null } : null;
+      if (app.asleep) out.asleep = 'Nobody had opened it for a while, so it was stopped to save memory. It starts by itself on the next visit (the first one waits up to a minute).';
+      if (ops.limits?.overRequests(app)) out.requests = 'It has used its plan\'s requests for this month: visitors see a "limit reached" page until the 1st, or until the owner moves to a bigger plan.';
+      if (app.domain?.live) out.own_web_address = `https://${app.domain.host}`;
       if (app.suspended) out.paused = `${app.suspended.reason}. The app is stopped (nothing is deleted) until ${app.createdBy} has a plan.`;
       if (app.quota?.storageOver) out.database = 'Read-only: it is over the space its plan allows. Remove data, or the owner moves to a bigger plan.';
       const l = ops.limits?.forApp(app);
@@ -536,6 +542,8 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
       // The same test the sign-in gate applies in a browser: someone who couldn't open
       // the app there can't read it through here either.
       if (!canOpen(app, user.email, cfg.adminEmails)) fail(`You are not one of the people who can open ${app.name}. Its owner (${app.createdBy}) chooses who can.`);
+      if (app.asleep) { ops.wake?.(app); fail(`${app.name} was asleep (nobody had opened it for a while). It is starting now; ask again in half a minute.`); }
+      ops.limits?.seen(app); // looking at it counts as using it, so it stays awake
       const role = roleOf(app, user);
       const r = await appFetch(app, user, appPath);
       const shown = String(appPath ?? '').split('?')[0].slice(0, 200);
@@ -552,7 +560,8 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
     async get_app_logs(user, { app: slug, lines }) {
       const app = await find(user, slug, 'edit');
       needsCoolify(app);
-      const n = Math.min(500, Math.max(1, Number.isInteger(lines) ? lines : 100));
+      const n = Math.min(ops.limits?.forApp(app).logLines || 500, Math.max(1, Number.isInteger(lines) ? lines : 100));
+      if (app.asleep) { ops.wake?.(app); fail(`${app.name} was asleep (nobody had opened it for a while). It is starting now; ask again in half a minute.`); }
       let text;
       try {
         text = await coolify.appLogs(app.coolifyUuid, n);

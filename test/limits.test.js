@@ -342,3 +342,159 @@ test('pages: OpenAI beside Claude, a Share button, the plans\' limits, and the a
   assert.equal(r.status, 503);
   assert.match(await r.text(), /We&#39;re full right now|We're full right now/);
 });
+
+test('gate: an app\'s own domain, a sleeping app and a month\'s requests used up', async () => {
+  const { parseDomain } = await import('../src/gate.js');
+  const dir = await tmp();
+  const cfg = loadConfig({ ...base, DATA_DIR: dir, TRAEFIK_DYNAMIC_DIR: dir, GATE_URL: 'http://appfactory:3000' });
+  assert.deepEqual(parseDomain(' https://App.Shop.com/path ', cfg), { host: 'app.shop.com' });
+  assert.deepEqual(parseDomain('', cfg), { host: '' });
+  assert.match(parseDomain('not a domain', cfg).error, /isn't a domain name/);
+  assert.match(parseDomain('x.apps.appfactory.build', cfg).error, /belongs to App Factory/);
+  assert.match(parseDomain('appfactory.build', cfg).error, /belongs to App Factory/);
+
+  const apps = { shop: { slug: 'shop', name: 'Shop', createdBy: 'p@x.com', coolifyUuid: 'u1', url: 'https://shop.apps.appfactory.build', access: { mode: 'public' }, domain: { host: 'app.shop.com' } } };
+  const registry = { ...fakeRegistry(apps), forDomain: (h) => Object.values(apps).find((a) => a.domain?.host === h) || null };
+  const state = { allowed: true, over: false, seen: 0, woke: 0 };
+  const gate = createGate({ cfg, registry, log: quiet, hooks: { allowsDomain: () => state.allowed, over: () => state.over, seen: () => { state.seen += 1; }, wake: () => { state.woke += 1; } } });
+  const ask = async (host, uri = '/') => {
+    const out = { status: 0, body: '', headers: {} };
+    await gate.verify({ headers: { 'x-forwarded-host': host, 'x-forwarded-uri': uri, 'x-forwarded-method': 'GET' } }, { writeHead(s, h = {}) { out.status = s; out.headers = h; }, end(b) { out.body = b || ''; } });
+    return out;
+  };
+
+  // The route answers on both addresses, and so does the gate.
+  await gate.writeRoute(apps.shop);
+  const yaml = await fs.readFile(path.join(dir, 'af-shop.yml'), 'utf8');
+  assert.match(yaml, /rule: "\(Host\(`shop\.apps\.appfactory\.build`\) \|\| Host\(`app\.shop\.com`\)\)"/);
+  assert.equal((await ask('app.shop.com')).status, 200);
+  assert.equal((await ask('other.shop.com')).status, 403);
+  assert.equal(state.seen, 1, 'every request to an app is counted');
+
+  // The plan no longer includes it: the domain stops answering, the app's own address stays.
+  state.allowed = false;
+  await gate.writeRoute(apps.shop);
+  assert.match(await fs.readFile(path.join(dir, 'af-shop.yml'), 'utf8'), /rule: "Host\(`shop\.apps\.appfactory\.build`\)"/);
+  assert.equal((await ask('app.shop.com')).status, 403);
+  assert.equal((await ask('shop.apps.appfactory.build')).status, 200);
+
+  // Asleep: the visitor waits on a page that reloads, and the app is started.
+  apps.shop.asleep = { at: 'now' };
+  let r = await ask('shop.apps.appfactory.build');
+  assert.equal(r.status, 503);
+  assert.match(r.body, /Waking Shop/);
+  assert.match(r.body, /http-equiv="refresh"/);
+  assert.equal(state.woke, 1);
+  delete apps.shop.asleep;
+
+  // The month's requests are used up.
+  state.over = true;
+  r = await ask('shop.apps.appfactory.build');
+  assert.equal(r.status, 429);
+  assert.match(r.body, /reached the number of visits its plan allows this month/);
+});
+
+test('service checks: Starter apps sleep when idle and wake on a visit; requests are counted; connectors need Pro', async () => {
+  const cfg = loadConfig({ ...base, DATA_DIR: await tmp(), PLAN_LIMITS: '{"starter":{"requestsPerMonth":1000,"sleepAfterMinutes":60}}' });
+  let clock = Date.parse('2026-12-12T12:00:00Z');
+  const mk = (slug, owner, extra = {}) => ({ slug, name: slug, createdBy: owner, coolifyUuid: `u-${slug}`, url: `https://${slug}.apps.appfactory.build`, status: 'ready', steps: { gated: true, repo: true }, ...extra });
+  const apps = {
+    quiet: mk('quiet', 's@x.com'),
+    busy: mk('busy', 's@x.com'),
+    hook: mk('hook', 's@x.com', { open: { paths: ['/mcp'] } }),
+    pro: mk('pro', 'p@x.com', { domain: { host: 'app.pro.com', live: true } }),
+  };
+  const registry = fakeRegistry(apps);
+  const billing = fakeBilling({ 's@x.com': 'starter', 'p@x.com': 'pro' });
+  const limits = createLimits({ cfg, billing, registry, log: quiet, host: bigHost, now: () => clock });
+  await limits.ready;
+  const did = [];
+  let healthy = false;
+  const service = createService({
+    cfg, registry, billing, limits, log: quiet, now: () => clock, sleep: async () => { clock += 3000; healthy = true; },
+    coolify: { stopApp: async (u) => did.push(`stop ${u}`), restartApp: async (u) => did.push(`restart ${u}`) },
+    databases: { configured: () => false },
+    github: { getRepo: async () => ({ size: 10 }) },
+    provisioner: { isRunning: () => false, limitsDrift: () => false, run: (a) => did.push(`run ${a.slug}`), checkInternal: async () => ({ ok: healthy }) },
+    gate: { badgeRouteExists: async () => true, writeRoute: async (a) => did.push(`route ${a.slug}`) },
+    queue: createBuildQueue({ log: quiet }),
+    mailer: { notify: async (to, subject) => did.push(`mail: ${subject}`) },
+  });
+
+  // An hour and a bit later, only "busy" has had visitors.
+  clock += 61 * 60000;
+  for (let i = 0; i < 850; i++) limits.seen(apps.busy);
+  await service.check();
+  assert.ok(apps.quiet.asleep, 'nobody opened it for an hour: asleep');
+  assert.ok(did.includes('stop u-quiet'));
+  assert.equal(apps.busy.asleep, undefined);
+  assert.equal(apps.pro.asleep, undefined, 'Pro apps never sleep');
+  assert.equal(apps.hook.asleep, undefined, 'an app with a connector or webhook stays up');
+  assert.match(apps.hook.open.closed, /no longer includes connectors/, 'but Starter doesn\'t include open paths, so they are closed');
+  assert.ok(did.includes('mail: busy is close to its monthly limit'), '850 of 1,000 requests');
+  assert.equal(limits.overRequests(apps.busy), false);
+  for (let i = 0; i < 150; i++) limits.seen(apps.busy);
+  assert.equal(limits.overRequests(apps.busy), true);
+  assert.equal(limits.overRequests(apps.pro), false);
+
+  // A visit wakes it without a build.
+  await service.wake(apps.quiet);
+  assert.ok(did.includes('restart u-quiet'));
+  assert.equal(apps.quiet.asleep, undefined);
+  assert.equal(did.includes('run quiet'), false, 'no rebuild needed');
+
+  // Pro moves down to Starter: its own domain is disconnected.
+  billing.members['p@x.com'] = 'starter';
+  await service.check();
+  assert.equal(apps.pro.domain.live, false);
+  assert.ok(did.includes('route pro'));
+
+  const report = await service.report();
+  assert.equal(report.apps.find((a) => a.slug === 'busy').requests, 1000);
+  assert.equal(report.apps.find((a) => a.slug === 'busy').over, true);
+});
+
+test('own web address: saved for plans that include it, with a note until the domain points here', async (t) => {
+  const { createApp } = await import('../src/server.js');
+  const dir = await tmp();
+  const tdir = await tmp();
+  await fs.writeFile(path.join(tdir, 'coolify.yml'), 'x');
+  const cfg = loadConfig({ ...base, DATA_DIR: dir, TRAEFIK_DYNAMIC_DIR: tdir, GATE_URL: 'http://appfactory:3000', STRIPE_SECRET_KEY: 'sk_test', PLANS: 'starter=price_s:2,pro=price_p:5' });
+  const app = (slug, owner) => ({ slug, name: slug, description: '', repo: slug, repoUrl: `https://github.com/o/${slug}`, url: `https://${slug}.apps.appfactory.build`, createdBy: owner, createdAt: '2026-12-01T00:00:00Z', coolifyUuid: `u-${slug}`, status: 'ready', access: { mode: 'owner', emails: [] }, steps: { repo: true, gated: true } });
+  await fs.writeFile(path.join(dir, 'apps.json'), JSON.stringify({
+    apps: { mine: app('mine', 'p@x.com'), small: app('small', 's@x.com') },
+    users: { 'p@x.com': { subscription: { id: 'sub_p', status: 'active', plan: 'pro' } }, 's@x.com': { subscription: { id: 'sub_s', status: 'active', plan: 'starter' } } },
+  }));
+  const ips = { 'app.pro.com': ['9.9.9.9'], 'mine.apps.appfactory.build': ['1.2.3.4'] };
+  const srv = createApp(cfg, { log: quiet, host: bigHost, stripeFetch: async () => ({ ok: false, json: async () => ({}) }), resolveHost: async (h) => { if (!ips[h]) throw new Error('ENOTFOUND'); return ips[h]; }, coolify: { getApp: async () => ({ status: 'running' }) } });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => { srv.closeAllConnections?.(); srv.close(); });
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  const session = (email) => `af_session=${encodeURIComponent(sign(cfg.sessionSecret, { email, name: 'Pat Payer', sid: 'sid1' }, 3600))}`;
+  const post = async (email, slug, domain) => {
+    const home = await (await fetch(url, { headers: { cookie: session(email) } })).text();
+    const csrf = /name="csrf" value="([^"]+)"/.exec(home)[1];
+    return fetch(`${url}/apps/${slug}/domain`, { method: 'POST', redirect: 'manual', headers: { cookie: session(email), 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ csrf, domain }).toString() });
+  };
+
+  let r = await post('s@x.com', 'small', 'app.small.com');
+  assert.equal(r.status, 400);
+  assert.match(await r.text(), /an own web address is part of Pro/);
+
+  r = await post('p@x.com', 'mine', 'App.Pro.com');
+  assert.equal(r.status, 303);
+  let home = await (await fetch(url, { headers: { cookie: session('p@x.com') } })).text();
+  assert.match(home, /app\.pro\.com doesn&#39;t point here yet\. Add a CNAME record for it that points to mine\.apps\.appfactory\.build/);
+  assert.match(await fs.readFile(path.join(tdir, 'af-mine.yml'), 'utf8'), /Host\(`app\.pro\.com`\)/);
+
+  // Once the domain points at the server the note goes.
+  ips['app.pro.com'] = ['1.2.3.4'];
+  await post('p@x.com', 'mine', 'app.pro.com');
+  home = await (await fetch(url, { headers: { cookie: session('p@x.com') } })).text();
+  assert.equal(/point here yet/.test(home), false);
+  assert.match(home, /Own web address<\/span><span class="val">app\.pro\.com/);
+
+  // Removed again.
+  await post('p@x.com', 'mine', '');
+  assert.equal(/app\.pro\.com/.test(await fs.readFile(path.join(tdir, 'af-mine.yml'), 'utf8')), false);
+});

@@ -35,7 +35,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { sign, unsign, parseCookies } from './session.js';
-import { noAccessPage, pausedPage } from './views.js';
+import { noAccessPage, pausedPage, wakingPage, limitPage } from './views.js';
 import { emailAllowed as allowedIn, accountPhrase, validEmail } from './config.js';
 
 export const APP_COOKIE = 'af_app';
@@ -156,7 +156,28 @@ export function isOpenPath(app, rawUri) {
   return openPathsOf(app).some((p) => raw === p || raw.startsWith(`${p}/`));
 }
 
-export function createGate({ cfg, registry, log = console, wantsBadge = () => false }) {
+// A domain an owner may point at their app: a plain host name, not one of ours.
+export function parseDomain(input, cfg) {
+  const host = String(input || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[/:?#].*$/, '').replace(/\.$/, '');
+  if (!host) return { host: '' };
+  if (host.length > 253 || !/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/.test(host)) return { error: `"${String(input).slice(0, 80)}" isn't a domain name. Use something like app.yourname.com.` };
+  const ours = [cfg.appsDomain, cfg.marketingHost, new URL(cfg.publicUrl).hostname].filter(Boolean);
+  if (ours.some((d) => host === d || host.endsWith(`.${d}`))) return { error: 'That address belongs to App Factory. Use a domain of your own.' };
+  if (/\.(sslip|nip)\.io$/.test(host)) return { error: 'Use a domain of your own.' };
+  return { host };
+}
+
+// hooks: what the limits need from the gate. seen(app) for every request; over(app) says
+// the app has used its month's requests; wake(app) starts an app that is asleep;
+// allowsDomain(app) says the owner's plan includes their own web address.
+export function createGate({ cfg, registry, log = console, wantsBadge = () => false, hooks = {} }) {
+  // The app's own domain, while its owner's plan allows one.
+  const customHost = (app) => (app?.domain?.host && hooks.allowsDomain?.(app) ? app.domain.host : null);
+  const hostsOf = (app) => [new URL(app.url).host, ...(customHost(app) ? [customHost(app)] : [])];
+  const hostRule = (app) => {
+    const r = hostsOf(app).map((h) => `Host(\`${h}\`)`).join(' || ');
+    return hostsOf(app).length > 1 ? `(${r})` : r;
+  };
   const tokenKey = subkey(cfg.sessionSecret, 'gate-token');
   const cookieKey = subkey(cfg.sessionSecret, 'gate-cookie');
   // Where visitors are sent to sign in: App Factory's public address.
@@ -176,7 +197,11 @@ export function createGate({ cfg, registry, log = console, wantsBadge = () => fa
   async function appForHost(rawHost) {
     const host = String(rawHost || '').toLowerCase().replace(/:\d+$/, '');
     const suffix = `.${cfg.appsDomain}`;
-    if (!cfg.appsDomain || !host.endsWith(suffix)) return null;
+    if (!cfg.appsDomain || !host.endsWith(suffix)) {
+      // Not one of our addresses: an app's own domain, perhaps.
+      const own = registry.forDomain?.(host);
+      return own && customHost(own) === host ? { app: own, host } : null;
+    }
     const slug = host.slice(0, -suffix.length);
     if (!/^[a-z0-9-]+$/.test(slug)) return null;
     const app = await registry.get(slug);
@@ -234,6 +259,19 @@ export function createGate({ cfg, registry, log = console, wantsBadge = () => fa
     if (app.suspended) {
       res.writeHead(503, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'retry-after': '3600' });
       return res.end(pausedPage({ app, factoryUrl: gateUrlOf() }));
+    }
+
+    hooks.seen?.(app);
+    // Asleep (nobody had opened it for a while): start it, and ask the visitor to wait.
+    if (app.asleep) {
+      hooks.wake?.(app);
+      res.writeHead(503, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'retry-after': '10' });
+      return res.end(wakingPage({ app }));
+    }
+    // Over its plan's requests for the month.
+    if (hooks.over?.(app)) {
+      res.writeHead(429, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'retry-after': '3600' });
+      return res.end(limitPage({ app, factoryUrl: gateUrlOf() }));
     }
 
     // Open paths: no sign-in, and no identity either. The blank headers replace anything
@@ -315,14 +353,13 @@ http:
   }
 
   function routeYaml(app) {
-    const host = new URL(app.url).host;
     const n = `af-${app.slug}`;
     return `# Written by eWATER App Factory for ${app.slug}. Do not edit; it is rewritten automatically.
 # This is the only public route to the app, and every request passes App Factory's sign-in check.
 http:
   routers:
     ${n}:
-      rule: "Host(\`${host}\`)"
+      rule: "${hostRule(app)}"
       entryPoints:
         - https
       service: ${n}
@@ -331,7 +368,7 @@ http:
       tls:
         certResolver: letsencrypt
     ${n}-http:
-      rule: "Host(\`${host}\`)"
+      rule: "${hostRule(app)}"
       entryPoints:
         - http
       service: ${n}
@@ -349,14 +386,13 @@ http:
   // "Built with" line; the longer rule wins over the app's own route for those requests
   // only. It is a file of its own, so a proxy that can't read it still serves the app.
   function badgeYaml(app) {
-    const host = new URL(app.url).host;
     const n = `afb-${app.slug}`;
     return `# Written by App Factory for ${app.slug}. Do not edit; it is rewritten automatically.
 # Page loads pass through App Factory, which adds the "Built with" line of this app's plan.
 http:
   routers:
     ${n}:
-      rule: "Host(\`${host}\`) && Method(\`GET\`) && HeaderRegexp(\`Accept\`, \`text/html\`)"
+      rule: "${hostRule(app)} && Method(\`GET\`) && HeaderRegexp(\`Accept\`, \`text/html\`)"
       priority: 10000
       entryPoints:
         - https

@@ -471,6 +471,7 @@ export function createProvisioner({
       app.steps.healthy = true;
       app.checkNote = null;
       app.status = 'ready';
+      delete app.asleep; // it has just been started
       app.readyAt = new Date(now()).toISOString();
       await save();
       log.info?.(`[provision] ${app.slug} ready`);
@@ -527,5 +528,5 @@ export function createProvisioner({
     return !!want && app.limits?.sig !== JSON.stringify(want);
   };
 
-  return { run, resume, newApp, isRunning: (slug) => running.has(slug), checkOpen, limitsDrift };
+  return { run, resume, newApp, isRunning: (slug) => running.has(slug), checkOpen, limitsDrift, checkInternal };
 }

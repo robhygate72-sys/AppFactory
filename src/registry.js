@@ -11,14 +11,19 @@ export function createRegistry(dataDir) {
   // Everyone an owner has added to an app (an editor, or one of the people chosen to
   // open it). Being on one of these lists is what lets someone sign in without a plan.
   let shared = new Set();
+  // Apps that also answer on a domain their owner brought: domain -> app name.
+  let domains = new Map();
   const norm = (e) => String(e || '').trim().toLowerCase();
   function index() {
     const next = new Set();
+    const hosts = new Map();
     for (const a of Object.values(cache?.apps || {})) {
+      if (a.domain?.host) hosts.set(String(a.domain.host).toLowerCase(), a.slug);
       for (const e of a.editors || []) next.add(norm(e.email));
       if (a.access?.mode === 'selected') for (const e of a.access.emails || []) next.add(norm(e));
     }
     shared = next;
+    domains = hosts;
   }
 
   // The file's identity and last change. During a deploy the old and new App Factory
@@ -66,6 +71,8 @@ export function createRegistry(dataDir) {
   return {
     // Has someone added this address to an app? Answers from memory; refresh() re-reads.
     isShared: (email) => shared.has(norm(email)),
+    // The app that has this domain as its own web address, if any. Answers from memory.
+    forDomain: (host) => cache?.apps?.[domains.get(String(host || '').toLowerCase())] || null,
     async refresh() {
       await load();
     },

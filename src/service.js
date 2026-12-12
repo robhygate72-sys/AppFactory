@@ -13,7 +13,7 @@
 //
 // Nothing here deletes anything. If the plans can't be read, the checks stop rather than
 // guess, so a fault in Stripe or on disk can never pause paying customers' apps.
-export function createService({ cfg, registry, billing, limits, coolify, databases, github, provisioner, gate, queue, mailer, log = console, now = () => Date.now() }) {
+export function createService({ cfg, registry, billing, limits, coolify, databases, github, provisioner, gate, queue, mailer, log = console, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), wakeTimeoutMs = 90 * 1000 }) {
   let last = { at: null, problems: [], actions: [] };
   let runs = 0;
   let busy = false;
@@ -21,6 +21,38 @@ export function createService({ cfg, registry, billing, limits, coolify, databas
 
   async function tell(app, subject, lines) {
     try { await mailer?.notify?.(app.createdBy, subject, lines); } catch (e) { log.error?.(`[service] email to ${app.createdBy}: ${e.message}`); }
+  }
+
+  // Starts an app that is asleep: the container comes back from the image it already has
+  // (no build), and the app counts as awake once it answers /health. If that doesn't
+  // work within a few minutes it is redeployed in full.
+  const waking = new Set();
+  async function wake(app) {
+    if (!app.asleep || waking.has(app.slug) || provisioner.isRunning(app.slug)) return;
+    waking.add(app.slug);
+    try {
+      let ok = false;
+      try {
+        await coolify.restartApp(app.coolifyUuid);
+        const began = now();
+        while (now() - began < wakeTimeoutMs) {
+          await sleep(3000);
+          if ((await provisioner.checkInternal(app)).ok) { ok = true; break; }
+        }
+      } catch (e) {
+        log.error?.(`[service] waking ${app.slug}: ${e.message}`);
+      }
+      const fresh = (await registry.get(app.slug)) || app;
+      delete fresh.asleep;
+      await registry.put(fresh);
+      if (ok) log.info?.(`[service] ${app.slug} woke up`);
+      else {
+        log.info?.(`[service] ${app.slug} didn't wake, so it is being redeployed`);
+        provisioner.run(fresh, { rebuild: true });
+      }
+    } finally {
+      waking.delete(app.slug);
+    }
   }
 
   async function check() {
@@ -68,6 +100,45 @@ export function createService({ cfg, registry, billing, limits, coolify, databas
             continue;
           }
 
+          // 1b. The app's own domain and its open paths need a plan that includes them.
+          if (app.domain?.host && !!app.domain.live !== !!l.customDomains) {
+            app.domain.live = !!l.customDomains;
+            changed = true;
+            if (app.steps?.gated) await gate.writeRoute(app);
+            did(`${app.slug}: ${app.domain.host} ${l.customDomains ? 'connected' : 'disconnected (the plan no longer includes an own web address)'}`);
+          }
+          if (app.open?.paths?.length && !app.open.closed && !l.openPaths) {
+            app.open.closed = 'The owner\'s plan no longer includes connectors and webhooks';
+            changed = true;
+            did(`${app.slug}: open paths closed, the ${l.plan} plan doesn't include them`);
+          }
+
+          // 1c. Sleep when idle: stop an app nobody has opened for a while. The next visit
+          // wakes it (see wake above). Apps with connectors or webhooks stay up.
+          if (l.sleepAfterMinutes && !app.asleep && app.status === 'ready' && !app.open?.paths?.length && !provisioner.isRunning(app.slug) && limits.idleMinutes(app.slug) >= l.sleepAfterMinutes) {
+            await coolify.stopApp(app.coolifyUuid);
+            app.asleep = { at: new Date(now()).toISOString() };
+            changed = true;
+            did(`${app.slug} is asleep: nobody had opened it for ${l.sleepAfterMinutes} minutes`);
+          } else if (app.asleep && !l.sleepAfterMinutes) {
+            wake(app); // moved to a plan that never sleeps
+          }
+
+          // 1d. Requests this month: warn the owner at 80%, and when it runs out.
+          if (l.requestsPerMonth != null) {
+            const n = limits.requestsThisMonth(app.slug);
+            const mark = n >= l.requestsPerMonth ? 'full' : n >= l.requestsPerMonth * 0.8 ? 'near' : '';
+            const key = `${new Date(now()).toISOString().slice(0, 7)}:${mark}`;
+            if (mark && app.quota?.requestsTold !== key) {
+              app.quota = { ...(app.quota || {}), requestsTold: key };
+              changed = true;
+              did(`${app.slug}: ${n} of ${l.requestsPerMonth} requests this month`);
+              await tell(app, mark === 'full' ? `${app.name} has reached its monthly limit` : `${app.name} is close to its monthly limit`, [mark === 'full'
+                ? `${app.name} (${app.url}) has had ${n.toLocaleString('en-GB')} requests this month, all that your plan includes, so visitors now see a "limit reached" page until the 1st.`
+                : `${app.name} (${app.url}) has had ${n.toLocaleString('en-GB')} of the ${l.requestsPerMonth.toLocaleString('en-GB')} requests your plan includes this month.`, `A bigger plan raises the limit straight away: ${cfg.publicUrl}`]);
+            }
+          }
+
           // 2. The "Built with" line follows the plan.
           if (app.steps?.gated && (await gate.badgeRouteExists(app.slug)) !== !!l.badge) {
             await gate.writeRoute(app);
@@ -82,7 +153,7 @@ export function createService({ cfg, registry, billing, limits, coolify, databas
           }
 
           // 4. Database space.
-          const usage = { ...(app.usage || {}) };
+          let usage = { ...(app.usage || {}) };
           if (app.database && sizes?.has(app.database.name)) {
             const bytes = sizes.get(app.database.name);
             usage.dbBytes = bytes;
@@ -121,6 +192,7 @@ export function createService({ cfg, registry, billing, limits, coolify, databas
     } finally {
       busy = false;
     }
+    await limits.flush?.().catch(() => {});
     for (const p of problems) log.error?.(`[service] ${p}`);
     last = { at: new Date(now()).toISOString(), problems, actions };
     return last;
@@ -139,6 +211,7 @@ export function createService({ cfg, registry, billing, limits, coolify, databas
         repoMb: a.usage?.repoKb != null ? Math.round(a.usage.repoKb / 102.4) / 10 : null, repoAllowedMb: l.repoMb,
         buildsToday: limits.buildsToday(a.createdBy), buildsAllowed: l.buildsPerDay,
         badge: !!l.badge, suspended: a.suspended || null, readOnly: a.quota?.storageOver || null,
+        requests: limits.requestsThisMonth(a.slug), requestsAllowed: l.requestsPerMonth, over: limits.overRequests(a), asleep: !!a.asleep, domain: a.domain?.live ? a.domain.host : null,
       };
     });
     // Customers who own more apps than their plan allows (after moving to a smaller one).
@@ -148,5 +221,5 @@ export function createService({ cfg, registry, billing, limits, coolify, databas
     return { capacity, queue: queue?.state() || null, apps, over, last, refs: limits.refs(), plans: limits.planIds().map((id) => limits.ofPlan(id)) };
   }
 
-  return { check, report };
+  return { check, report, wake };
 }

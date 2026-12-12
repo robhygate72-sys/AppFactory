@@ -106,6 +106,24 @@ export function pausedPage({ app, factoryUrl }) {
 <p style="margin-top:16px"><a class="btn" href="${esc(factoryUrl)}/">Go to App Factory</a></p></div></main></body></html>`;
 }
 
+// Shown while an app that was asleep starts again. The page asks again by itself.
+export function wakingPage({ app }) {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta http-equiv="refresh" content="4">
+<title>Starting · ${esc(app.name)}</title><style>${css}</style></head><body><main>
+<div class="center card"><h1>Waking ${esc(app.name)}…</h1>
+<p class="lead">Nobody had opened it for a while, so it went to sleep. It will be here in under a minute; this page reloads by itself.</p></div></main></body></html>`;
+}
+
+// Shown when an app has used its plan's requests for the month.
+export function limitPage({ app, factoryUrl }) {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>Limit reached · ${esc(app.name)}</title><style>${css}</style></head><body><main>
+<div class="center card"><h1>${esc(app.name)} has been very popular</h1>
+<p class="lead">It has reached the number of visits its plan allows this month. It will be back on the 1st.</p>
+<p>If it's yours, a bigger plan opens it again straight away.</p>
+<p style="margin-top:16px"><a class="btn" href="${esc(factoryUrl)}/">Go to App Factory</a></p></div></main></body></html>`;
+}
+
 export function loginPage({ cfg, error }) {
   return layout({
     title: 'Sign in',
@@ -119,6 +137,7 @@ ${error ? `<div class="err">${esc(error)}</div>` : ''}
 
 function statusPill(app, live) {
   if (app.suspended) return '<span class="pill bad">Paused</span>';
+  if (app.asleep && app.status === 'ready') return '<span class="pill">Asleep</span>';
   if (app.status === 'queued' && app.coolifyUuid) return '<span class="pill warn">Queued…</span>';
   if (app.status === 'failed') return `<span class="pill bad">${app.steps?.coolify ? 'Not live' : 'Setup failed'}</span>`;
   if (app.status === 'building') return '<span class="pill warn">Building…</span>';
@@ -381,6 +400,21 @@ function openSection(app, { user, canManage }) {
   return `<details>${sum('Paths open without sign-in', o ? (o.closed ? 'closed' : o.paths.length) : 'none')}${why}${state}${form}</details>`;
 }
 
+// The app on a domain its owner brought (a Pro feature): they point the domain at the
+// app's App Factory address, and the app answers on both.
+function domainSection(app, { user, lim }) {
+  const d = app.domain?.host || '';
+  const allowed = !lim || lim.customDomains;
+  const target = new URL(app.url).host;
+  if (!allowed) return `<details>${sum('Own web address', 'Pro')}<p class="meta" style="margin:8px 0">On Pro, this app can live at a domain you own, such as app.yourname.com.</p></details>`;
+  return `<details${d ? ' open' : ''}>${sum('Own web address', d ? esc(d) : 'none')}
+<p class="meta" style="margin:8px 0">Use a domain you own. At your domain provider, add a <b>CNAME</b> record for it that points to <code>${esc(target)}</code>, then enter it here. It can take up to an hour to start working; the app keeps its ${esc(target)} address too.</p>
+${app.domain?.note ? `<div class="note">${esc(app.domain.note)}</div>` : ''}
+<form method="post" action="/apps/${esc(app.slug)}/domain" class="row" style="margin-top:8px;align-items:center"><input type="hidden" name="csrf" value="${esc(user.csrf)}">
+<input name="domain" value="${esc(d)}" placeholder="app.yourname.com" autocomplete="off" autocapitalize="off" spellcheck="false" style="flex:3"><button style="flex:0 0 auto;min-width:0">Save</button></form>
+<p class="meta" style="margin:6px 0 0">Leave it empty and save to remove it.</p></details>`;
+}
+
 // "Build with Claude" from an AI chat: opens Claude with the first message written. Claude
 // works on the app through the App Factory connector, so no GitHub account is needed.
 export function chatLink(app) {
@@ -388,7 +422,7 @@ export function chatLink(app) {
   return `https://claude.ai/new?q=${encodeURIComponent(msg)}`;
 }
 
-function appCard(app, { user, cfg, live, perms, review, profile, storageReady, connected = false, refCode, limitsOf }) {
+function appCard(app, { user, cfg, live, perms, review, profile, storageReady, connected = false, refCode, limitsOf, isOver }) {
   const canManage = perms ? perms.canManage(app) : user.isAdmin || app.createdBy === user.email;
   const canEdit = perms ? perms.canEdit(app) : canManage;
   const linked = !!(profile?.verified && profile.githubUser);
@@ -425,7 +459,8 @@ function appCard(app, { user, cfg, live, perms, review, profile, storageReady, c
     app.steps.repo && canManage ? editorsSection(app, { user, cfg }) : '',
     set ? reviewSection(app, { user, cfg, canManage: canPublish, review, profile }) : '',
     set ? storageSection(app, { user, canManage, storageReady }) : '',
-    set ? openSection(app, { user, canManage }) : '',
+    set && (!lim || lim.openPaths) ? openSection(app, { user, canManage }) : '',
+    set && canManage && PUBLIC_APPS ? domainSection(app, { user, lim }) : '',
     user.isAdmin ? removeSection(app, { user }) : '',
   ].join('');
   return `<details class="card app" id="app-${esc(app.slug)}" data-search="${esc(search)}"${busy ? ' open' : ''}>
@@ -434,6 +469,8 @@ function appCard(app, { user, cfg, live, perms, review, profile, storageReady, c
 ${app.description ? `<div>${esc(app.description)}</div>` : ''}
 ${app.error ? `<div class="err">${esc(app.error)}</div>` : ''}
 ${app.suspended ? `<div class="err">Paused since ${when(app.suspended.at)}: ${esc(app.suspended.reason)}. Nothing has been deleted. It starts again within a few minutes of ${app.createdBy === user.email ? 'you choosing a plan' : 'the owner choosing a plan'}.</div>` : ''}
+${app.asleep && !app.suspended ? `<div class="note">Asleep: nobody had opened it for ${esc(lim?.sleepAfterMinutes || 'a few')} minutes. It starts by itself when someone opens it (the first visit waits up to a minute).${lim?.sleepAfterMinutes ? ' Pro apps never sleep.' : ''}</div>` : ''}
+${isOver?.(app) && canEdit ? `<div class="err">This app has used the ${esc(lim?.requestsPerMonth?.toLocaleString('en-GB') || '')} requests its plan allows this month, so visitors see a "limit reached" page until the 1st. A bigger plan opens it again straight away.</div>` : ''}
 ${app.quota?.storageOver && canEdit ? `<div class="err">This app's database is over its plan's space${lim?.storageMb ? ` (${esc(size(lim.storageMb))})` : ''}, so it can be read but nothing new can be saved. Remove data you no longer need, or move to a bigger plan.</div>` : ''}
 ${progress(app)}
 <div class="acts">
@@ -517,13 +554,13 @@ export function connectPage({ user, cfg, request, q }) {
   });
 }
 
-export function homePage({ user, cfg, apps, live, error, notice, form = {}, missing = [], profile = {}, waiting = [], perms, reviews = {}, storageReady = false, connector = null, plan = null, upsell = null, refCode = '', limitsOf = null, allowance = null }) {
+export function homePage({ user, cfg, apps, live, error, notice, form = {}, missing = [], profile = {}, waiting = [], perms, reviews = {}, storageReady = false, connector = null, plan = null, upsell = null, refCode = '', limitsOf = null, allowance = null, isOver = null }) {
   const busy = apps.some((a) => ['queued', 'provisioning', 'building', 'checking'].includes(a.status));
   const mine = apps.filter((a) => a.createdBy === user.email);
   const editing = apps.filter((a) => a.createdBy !== user.email && (a.editors || []).some((e) => e.email === user.email));
   const others = apps.filter((a) => a.createdBy !== user.email && !editing.includes(a));
   const connected = !!connector?.connections?.length;
-  const card = (a) => appCard(a, { user, cfg, live: live[a.slug], perms, review: reviews[a.slug], profile, storageReady, connected, refCode, limitsOf });
+  const card = (a) => appCard(a, { user, cfg, live: live[a.slug], perms, review: reviews[a.slug], profile, storageReady, connected, refCode, limitsOf, isOver });
   const mayCreate = cfg.githubOptional || (profile.verified && profile.githubUser) || user.isAdmin;
   const planName = plan?.id ? plan.id.charAt(0).toUpperCase() + plan.id.slice(1) : '';
   return layout({
@@ -531,7 +568,7 @@ export function homePage({ user, cfg, apps, live, error, notice, form = {}, miss
     user,
     refresh: busy ? 5 : 0,
     body: `<div class="hello"><h1>Hi ${esc(user.name.split(' ')[0])}</h1><span class="sp"></span>
-${plan ? `<form method="post" action="/billing/portal" class="myplan"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><span>${planName ? `<b>${esc(planName)}</b> plan` : 'No plan'}${plan.max ? ` · ${mine.length} of ${esc(plan.max)} app${plan.max === 1 ? '' : 's'}` : ''}${allowance?.buildsPerDay != null ? ` · ${esc(allowance.buildsToday)} of ${esc(allowance.buildsPerDay)} builds today` : ''}${plan.status === 'past_due' ? ' · <span style="color:var(--bad)">payment failed</span>' : ''}</span><button class="ghost small">Billing</button></form>` : ''}</div>
+${plan ? `<form method="post" action="/billing/portal" class="myplan"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><span>${planName ? `<b>${esc(planName)}</b> plan` : 'No plan'}${plan.max ? ` · ${mine.length} of ${esc(plan.max)} app${plan.max === 1 ? '' : 's'}` : ''}${allowance?.buildsPerDay != null ? ` · ${esc(allowance.buildsToday)} of ${esc(allowance.buildsPerDay)} builds today` : ''}${allowance?.supportHours != null && cfg.supportEmail ? ` · <a href="mailto:${esc(cfg.supportEmail)}">Help</a> within ${esc(allowance.supportHours)}h` : ''}${plan.status === 'past_due' ? ' · <span style="color:var(--bad)">payment failed</span>' : ''}</span><button class="ghost small">Billing</button></form>` : ''}</div>
 ${upsell && (editing.length || others.length) ? `<p class="lead">${editing.length ? `You can change ${editing.length === 1 ? esc(editing[0].name) : `${editing.length} apps`} with Claude or ChatGPT. ` : ''}${others.length ? 'Apps shared with you are under <b>Shared with you</b>.' : ''}</p>` : ''}
 ${notice ? `<div class="note" style="margin-bottom:14px">${esc(notice)}</div>` : ''}
 ${missing.length ? `<div class="err">App Factory isn't fully set up yet. Missing settings: ${missing.map(esc).join(', ')}.</div>` : ''}
@@ -747,7 +784,7 @@ function planCards(plans, { action, chosen, cta = 'Choose' }) {
 <h3>${esc(planName(p))}</h3>
 ${p.description ? `<p class="plan-desc">${esc(p.description)}</p>` : ''}
 <div class="price">${money(p) ? `${esc(money(p))}<small>${esc(per(p))}</small>` : '<small>Price shown at checkout</small>'}</div>
-<ul><li>Up to <b>${esc(p.maxApps)}</b> app${p.maxApps === 1 ? '' : 's'}</li>${p.limits ? `<li><b>${esc(size(p.limits.memoryMb))}</b> memory${p.limits.cpus ? ` and ${esc(p.limits.cpus)} CPU` : ''} for each app</li><li><b>${esc(size(p.limits.storageMb))}</b> database for each app</li>${p.limits.buildsPerDay != null ? `<li>${esc(p.limits.buildsPerDay)} builds a day${p.limits.priority > 0 ? ', first in the build queue' : ''}</li>` : ''}<li>${p.limits.badge ? `A small grey "Built with ${esc(BRAND)}" line at the top of your apps` : '<b>No "Built with" line</b> on your apps'}</li>` : ''}<li>Own web address with HTTPS</li><li>Sign-in built in, or public</li><li>Private code repo for each app</li><li>Build with Claude or ChatGPT (OpenAI), through an MCP connector</li></ul>
+<ul><li>Up to <b>${esc(p.maxApps)}</b> app${p.maxApps === 1 ? '' : 's'}</li>${p.limits ? `<li><b>${esc(size(p.limits.memoryMb))}</b> memory${p.limits.cpus ? ` and ${esc(p.limits.cpus)} CPU` : ''} for each app</li><li><b>${esc(size(p.limits.storageMb))}</b> database for each app</li>${p.limits.buildsPerDay != null ? `<li>${esc(p.limits.buildsPerDay)} builds a day${p.limits.priority > 0 ? ', first in the build queue' : ''}</li>` : ''}<li>${p.limits.badge ? `A small grey "Built with ${esc(BRAND)}" line at the top of your apps` : '<b>No "Built with" line</b> on your apps'}</li>${p.limits.requestsPerMonth != null ? `<li>${esc(p.limits.requestsPerMonth.toLocaleString('en-GB'))} requests a month for each app</li>` : ''}<li>${p.limits.sleepAfterMinutes != null ? `Apps sleep after ${esc(p.limits.sleepAfterMinutes)} minutes with no visitors, and wake on the next visit` : '<b>Always on</b>: apps never sleep'}</li>${p.limits.customDomains ? '<li><b>Your own domain</b> for each app</li>' : ''}${p.limits.openPaths ? '<li>Connectors and webhooks</li>' : ''}${p.limits.supportHours != null ? `<li>Support replies within ${p.limits.supportHours % 24 === 0 ? `${esc(p.limits.supportHours / 24)} day${p.limits.supportHours === 24 ? '' : 's'}` : `${esc(p.limits.supportHours)} hours`}</li>` : ''}` : ''}<li>Own web address with HTTPS</li><li>Sign-in built in, or public</li><li>Private code repo for each app</li><li>Build with Claude or ChatGPT (OpenAI), through an MCP connector</li></ul>
 <a class="btn${featured ? '' : ' ghost'}" href="${esc(action(p))}">${esc(cta)} ${esc(planName(p))}</a></div>`;
   }).join('');
 }
@@ -871,7 +908,7 @@ ${plans.length ? `<div class="plans">${planCards(plans, { action: (p) => `${f}/b
 <details><summary>Do I need to know how to code?</summary><p>No. You describe what you want in plain words and your AI writes the code. If you do code, the repo is yours to work in directly.</p></details>
 <details><summary>Which AI can I use?</summary><p>Claude, or ChatGPT from OpenAI. Both connect to ${name} with an MCP connector, which you add once in the AI's settings. Any other AI tool that takes MCP connectors works the same way. You pay your AI provider separately; custom connectors need one of their paid plans.</p></details>
 <details><summary>What do I need besides a plan?</summary><p>A Google account to sign in, and Claude or ChatGPT to build with. A free GitHub account is needed only to create apps from the website or to work in the code yourself.</p></details>
-<details><summary>What are the limits?</summary><p>Each plan sets how many apps you can have, and how much memory, processor time, database space and how many builds a day each one gets. The plans above list them. If an app outgrows Starter, moving to Pro raises its limits within a few minutes.</p></details>
+<details><summary>What are the limits?</summary><p>Each plan sets how many apps you can have, and how much memory, processor time, database space, visits a month and how many builds a day each one gets. Starter apps go to sleep when nobody is using them and wake on the next visit; Pro apps are always on and can use your own domain. The plans above list them. If an app outgrows Starter, moving to Pro raises its limits within a few minutes.</p></details>
 <details><summary>What is the "Built with" line?</summary><p>On Starter, a small grey line at the top of your apps says "Built with ${name}". Pro turns it off.</p></details>
 <details><summary>Who can see my apps?</summary><p>A new app opens for you alone. You can add named people, or make it public for anyone on the web.</p></details>
 <details><summary>Can I cancel?</summary><p>Yes, any time, from Manage billing. When your plan ends you can no longer change your apps${pauseDays ? `, and after ${pauseDays} days they are paused. Nothing is deleted: choose a plan again and they start within a few minutes` : ''}.</p></details>
@@ -891,9 +928,9 @@ export function limitsPage({ user, cfg, fields, plans = [], overrides = {}, repo
   const of = (n, max, unit = '') => (n == null ? '<span class="meta">not measured yet</span>' : `${esc(n)}${max == null ? '' : ` of ${esc(max)}`}${unit}`);
   const planForm = (p) => `<details class="card app"${plans.length <= 3 ? ' open' : ''}><summary><h3>${esc(p.plan.replace(/^./, (x) => x.toUpperCase()))}</h3><span class="meta">${esc(p.apps ?? 'no limit on')} apps · ${esc(size(p.memoryMb))} memory · ${p.badge ? '"Built with" line shown' : 'no "Built with" line'}</span></summary>
 <form method="post" action="/admin/limits/save" style="padding:14px 16px 16px">${csrf}<input type="hidden" name="plan" value="${esc(p.plan)}">
-<table>${fields.map((f) => `<tr><th style="white-space:nowrap">${esc(f.label)}</th><td style="width:170px">${f.kind === 'bool'
+${fields.map((f) => `<div style="border-top:1px solid var(--line);padding:10px 0"><label style="margin:0 0 4px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span style="flex:1;min-width:150px">${esc(f.label)}</span>${f.kind === 'bool'
     ? `<input type="checkbox" name="${f.key}" style="width:auto"${p[f.key] ? ' checked' : ''}>`
-    : `<input name="${f.key}" value="${esc(p[f.key] == null ? 'none' : p[f.key])}" inputmode="decimal" autocomplete="off" style="width:110px;padding:6px 8px"> <span class="meta">${esc(f.unit)}</span>`}</td><td class="meta">${esc(f.help)}${overrides[p.plan] && f.key in overrides[p.plan] ? ' <b>Set here.</b>' : ''}</td></tr>`).join('')}</table>
+    : `<input name="${f.key}" value="${esc(p[f.key] == null ? 'none' : p[f.key])}" inputmode="decimal" autocomplete="off" style="width:110px;padding:6px 8px"><small style="min-width:54px">${esc(f.unit)}</small>`}</label><div class="meta">${esc(f.help)}${overrides[p.plan] && f.key in overrides[p.plan] ? ' <b>Set here.</b>' : ''}</div></div>`).join('')}
 <p class="meta" style="margin:8px 0">Type <code>none</code> for no limit. Leave a box empty to go back to the built-in value. Changes to memory and CPU reach running apps within a few minutes, one app at a time.</p>
 <button>Save ${esc(p.plan)} limits</button></form></details>`;
   const q = report.queue;
@@ -917,8 +954,8 @@ ${notice ? `<div class="note" style="margin-bottom:14px">${esc(notice)}</div>` :
 ${plans.length ? plans.map(planForm).join('') : '<p class="meta">No plans are set (PLANS). People let in by the settings keep MAX_APPS_PER_USER and APP_MEMORY_LIMIT.</p>'}
 <h2>Apps</h2>
 ${report.over.length ? `<div class="err">Own more apps than their plan allows: ${report.over.map((o) => `${esc(o.email)} (${o.n} of ${o.allowed})`).join(', ')}. They can't make more; their existing apps keep running.</div>` : ''}
-<div class="card" style="overflow-x:auto"><table><tr><th>App</th><th>Owner</th><th>Plan</th><th>Memory</th><th>Database</th><th>Code</th><th>Builds today</th><th></th></tr>
-${report.apps.map((a) => `<tr><td><b>${esc(a.slug)}</b></td><td class="meta">${esc(a.owner)}</td><td>${esc(a.plan)}</td><td>${a.memoryMb ? `${esc(a.memoryMb)} MB` : '<span class="meta">default</span>'}</td><td>${of(a.dbMb, a.dbAllowedMb, ' MB')}</td><td>${of(a.repoMb, a.repoAllowedMb, ' MB')}</td><td>${of(a.buildsToday, a.buildsAllowed)}</td><td>${a.suspended ? '<span class="pill bad">Paused</span>' : ''}${a.readOnly ? '<span class="pill bad">Database read-only</span>' : ''}${a.badge ? '<span class="pill">Built-with line</span>' : ''}</td></tr>`).join('') || '<tr><td colspan="8" class="meta">No apps yet.</td></tr>'}
+<div class="card" style="overflow-x:auto"><table><tr><th>App</th><th>Owner</th><th>Plan</th><th>Memory</th><th>Database</th><th>Code</th><th>Builds today</th><th>Requests this month</th><th></th></tr>
+${report.apps.map((a) => `<tr><td><b>${esc(a.slug)}</b></td><td class="meta">${esc(a.owner)}</td><td>${esc(a.plan)}</td><td>${a.memoryMb ? `${esc(a.memoryMb)} MB` : '<span class="meta">default</span>'}</td><td>${of(a.dbMb, a.dbAllowedMb, ' MB')}</td><td>${of(a.repoMb, a.repoAllowedMb, ' MB')}</td><td>${of(a.buildsToday, a.buildsAllowed)}</td><td>${of(a.requests, a.requestsAllowed)}</td><td>${a.asleep ? '<span class="pill">Asleep</span>' : ''}${a.over ? '<span class="pill bad">Month\'s requests used</span>' : ''}${a.domain ? `<span class="pill">${esc(a.domain)}</span>` : ''}${a.suspended ? '<span class="pill bad">Paused</span>' : ''}${a.readOnly ? '<span class="pill bad">Database read-only</span>' : ''}${a.badge ? '<span class="pill">Built-with line</span>' : ''}</td></tr>`).join('') || '<tr><td colspan="9" class="meta">No apps yet.</td></tr>'}
 </table></div>
 <h2>Share links</h2>
 <div class="card">${Object.keys(report.refs).length ? `<table><tr><th>Code</th><th>Visits to the sales page</th><th>Plans bought</th></tr>${Object.entries(report.refs).sort((x, y) => (y[1].signups - x[1].signups) || (y[1].visits - x[1].visits)).slice(0, 50).map(([k, v]) => `<tr><td><code>${esc(k)}</code> <span class="meta">${k.startsWith('app-') ? 'the "Built with" line of that app' : 'a customer\'s share link'}</span></td><td>${esc(v.visits || 0)}</td><td>${esc(v.signups || 0)}</td></tr>`).join('')}</table>` : '<span class="meta">Nobody has arrived from a share link or a "Built with" line yet.</span>'}</div>`,

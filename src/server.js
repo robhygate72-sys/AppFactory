@@ -1,5 +1,6 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, missingSettings, emailAllowed, emailInvited } from './config.js';
@@ -15,7 +16,7 @@ import { createLimits, FIELDS } from './limits.js';
 import { createBuildQueue } from './queue.js';
 import { createBadge } from './badge.js';
 import { createService } from './service.js';
-import { createGate, safePath, parseOpenPaths, parseAccess, canOpen, openToAll } from './gate.js';
+import { createGate, safePath, parseOpenPaths, parseAccess, canOpen, openToAll, parseDomain } from './gate.js';
 import { createEditors } from './editors.js';
 import { createGithubOAuth } from './github-oauth.js';
 import { createReview } from './review.js';
@@ -90,7 +91,17 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       return null;
     },
   });
-  const gate = deps.gate || createGate({ cfg, registry, log: deps.log || console, wantsBadge: (app) => billing.enabled() && limits.forApp(app).kind === 'plan' && !!limits.forApp(app).badge });
+  let service;
+  const gate = deps.gate || createGate({
+    cfg, registry, log: deps.log || console,
+    wantsBadge: (app) => billing.enabled() && limits.forApp(app).kind === 'plan' && !!limits.forApp(app).badge,
+    hooks: {
+      seen: (app) => limits.seen(app),
+      over: (app) => billing.enabled() && limits.overRequests(app),
+      wake: (app) => { service?.wake(app).catch(() => {}); },
+      allowsDomain: (app) => !!limits.forApp(app).customDomains,
+    },
+  });
   const badge = createBadge({ cfg, registry, limits, log: deps.log || console, ...(deps.appAddress ? { address: (app) => { const u = new URL(deps.appAddress(app)); return { host: u.hostname, port: Number(u.port) }; } } : {}) });
   let review;
   const editors = createEditors({ cfg, github, registry, log: deps.log || console, onAccess: (app, login) => review?.ensureBranch(app, login) });
@@ -100,7 +111,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   const provisioner = deps.provisioner || createProvisioner({ cfg, github, coolify, registry, gate, guidance, limits, queue, log: deps.log || console, ...deps.provisionerOptions });
   review = createReview({ cfg, github, coolify, registry, provisioner, log: deps.log || console });
   const databases = deps.databases || createDatabases({ cfg, coolify, ...(deps.databaseConnect ? { connect: deps.databaseConnect } : {}) });
-  const service = createService({ cfg, registry, billing, limits, coolify, databases, github, provisioner, gate, queue, mailer, log: deps.log || console });
+  service = createService({ cfg, registry, billing, limits, coolify, databases, github, provisioner, gate, queue, mailer, log: deps.log || console });
   const oauth = deps.oauth || createOAuth({ cfg });
   const secure = cfg.publicUrl.startsWith('https://');
   const secret = cfg.sessionSecret;
@@ -202,7 +213,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     const upsell = maxApps(user) === 0 ? { plans: billing.enabled() ? await shownPlans().catch(() => []) : [], site: cfg.marketingHost ? `https://${cfg.marketingHost}` : '' } : null;
     await limits.ready;
     const allowance = onPlan(user.email) ? { ...limits.forEmail(user.email), buildsToday: limits.buildsToday(user.email) } : null;
-    send(res, status, homePage({ refCode: cfg.publicApps ? refCodeOf(user.email) : '', limitsOf: (a) => limits.forApp(a), allowance, upsell, user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo, plan }));
+    send(res, status, homePage({ isOver: (a) => billing.enabled() && limits.overRequests(a), refCode: cfg.publicApps ? refCodeOf(user.email) : '', limitsOf: (a) => limits.forApp(a), allowance, upsell, user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo, plan }));
   }
 
   // The actions behind the website's buttons, shared with the connector (src/mcp.js).
@@ -220,6 +231,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       return {};
     },
     limits,
+    wake: (app) => { service.wake(app).catch(() => {}); },
     async setAccess(app, user, mode, emailsText) {
       const parsed = parseAccess(String(mode || ''), emailsText, cfg);
       if (parsed.error) return { error: `${app.name}: ${parsed.error}` };
@@ -684,6 +696,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       const parsed = parseOpenPaths(form.paths);
       if (parsed.error) return renderHome(res, user, { error: `${app.name}: ${parsed.error}`, status: 400 });
       if (parsed.paths.length && !user.isAdmin) return sendError(res, user, 'Not allowed', 'Only an admin can open paths. Owners can close them.', 403);
+      if (parsed.paths.length && !limits.forApp(app).openPaths) return renderHome(res, user, { error: `${app.name}: its owner's plan doesn't include connectors and webhooks (paths open without sign-in). Pro does.`, status: 400 });
       if (provisioner.isRunning(app.slug)) return renderHome(res, user, { error: `${app.name}: a build or check is running. Try again when it has finished.`, status: 400 });
       if (parsed.paths.length) {
         // Stored closed; the paths open once the app has passed its check.
@@ -693,6 +706,36 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       }
       await registry.put(app);
       if (parsed.paths.length && app.coolifyUuid) provisioner.run(app);
+      return redirect(res, `/#app-${app.slug}`);
+    }
+
+    // The app on a domain its owner brought (plans that include it).
+    const dm = p.match(/^\/apps\/([a-z0-9-]+)\/domain$/);
+    if (dm && req.method === 'POST') {
+      const app = await ownedApp(res, user, dm[1], 'manage');
+      if (!app) return;
+      const parsed = parseDomain(form.domain, cfg);
+      if (parsed.error) return renderHome(res, user, { error: `${app.name}: ${parsed.error}`, status: 400 });
+      if (parsed.host && !limits.forApp(app).customDomains) return renderHome(res, user, { error: `${app.name}: an own web address is part of Pro.`, status: 400 });
+      const taken = parsed.host ? registry.forDomain?.(parsed.host) : null;
+      if (taken && taken.slug !== app.slug) return renderHome(res, user, { error: `${app.name}: ${parsed.host} is already used by another app.`, status: 400 });
+      if (!parsed.host) delete app.domain;
+      else {
+        // Does the domain point at this server yet? Saved either way; the note says what to do.
+        const lookup = deps.resolveHost || ((h) => dns.resolve4(h));
+        const target = new URL(app.url).host;
+        let note = null;
+        try {
+          const [theirs, ours] = await Promise.all([withTimeout(lookup(parsed.host), 5000), withTimeout(lookup(target), 5000)]);
+          if (!theirs.some((ip) => ours.includes(ip))) note = `${parsed.host} doesn't point here yet. Add a CNAME record for it that points to ${target}. It starts working within an hour of that.`;
+        } catch {
+          note = `${parsed.host} couldn't be found yet. Add a CNAME record for it that points to ${target}. It starts working within an hour of that.`;
+        }
+        app.domain = { host: parsed.host, live: true, note, by: user.email, at: new Date().toISOString() };
+      }
+      await registry.put(app);
+      if (app.steps?.gated) await gate.writeRoute(app);
+      (deps.log || console).info?.(`[domain] ${user.email} set ${app.slug} to ${parsed.host || 'no domain'}`);
       return redirect(res, `/#app-${app.slug}`);
     }
 

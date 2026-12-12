@@ -1,6 +1,6 @@
 {
   "name": "appfactory",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "private": true,
   "description": "AppFactory.build: sign in, spin up an app on its own web address, with a GitHub repo Claude can build in and Coolify deploying every push.",
   "type": "module",
