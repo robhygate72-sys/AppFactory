@@ -71,7 +71,16 @@ const TOOLS = [
   { name: 'list_apps', title: 'List apps', read: true, description: 'The App Factory apps this person can see, with each app\'s web address, state and their role on it.', inputSchema: obj({}) },
   {
     name: 'create_app', title: 'Create an app', description: 'Start a new app: a private code repo from the eWATER starter template, a web address behind eWATER sign-in, and automatic builds. Setting up takes a few minutes; call get_app until its state is "ready". Then read APP.md and CLAUDE.md with read_file before changing anything.',
-    inputSchema: obj({ name: str('The app\'s name, e.g. "tap placement". It becomes the web address, so keep it short.'), description: str('What the app should do, in a few sentences. Saved in the app\'s APP.md.') }, ['name']),
+    inputSchema: obj({
+      name: str('The app\'s name, e.g. "tap placement". It becomes the web address, so keep it short.'),
+      description: str('What the app should do, in a few sentences. Saved in the app\'s APP.md.'),
+      who_can_open: { type: 'string', enum: ['all', 'selected', 'owner'], description: 'Optional. Who can open it in a browser, as in set_access. Default: the usual for this App Factory.' },
+      people: { type: 'array', items: { type: 'string' }, description: 'With who_can_open "selected": the email addresses to let in. Each is emailed the link.' },
+      editors: { type: 'array', items: { type: 'string' }, description: 'Optional. Email addresses of people who may change the app with their AI. Each is emailed how to start.' },
+      review_before_live: { type: 'boolean', description: 'Optional. true: nothing goes live until the owner approves it (set_review). Turned on as soon as setup finishes.' },
+      shared_storage: { type: 'boolean', description: 'Optional. true: give the app its own database (enable_storage). Turned on as soon as setup finishes.' },
+      own_web_address: str('Optional, plans that include it. A domain the owner has, e.g. "game.example.com", pointed at the app with a CNAME record (set_own_web_address).'),
+    }, ['name']),
   },
   { name: 'get_app', title: 'App details', read: true, description: 'One app\'s state: whether it is live, any error, who can open it, whether review and shared storage are on, which branch your changes go to, and changes waiting for review.', inputSchema: obj({ app: APP }, ['app']) },
   { name: 'list_files', title: 'List files', read: true, description: 'The files in an app\'s code, optionally only those under one folder.', inputSchema: obj({ app: APP, folder: str('Optional folder, e.g. "src".'), branch: BRANCH }, ['app']) },
@@ -93,6 +102,9 @@ const TOOLS = [
     name: 'set_access', title: 'Who can open the app', description: 'Choose who can open the app in a browser: "all" (everyone who signs in with an eWATER account), "selected" (the owner plus the listed eWATER email addresses) or "owner" (the owner alone). Takes effect at once.',
     inputSchema: obj({ app: APP, mode: { type: 'string', enum: ['all', 'selected', 'owner'] }, emails: { type: 'array', items: { type: 'string' }, description: 'For "selected": the eWATER email addresses to let in.' } }, ['app', 'mode']),
   },
+  { name: 'add_editor', title: 'Add an editor', description: 'Let someone change the app with their own AI (or Claude Code). Anyone with an email address can be added; they are emailed how to sign in and start, and can sign in to work on the apps shared with them (not make their own without a plan). Owner or admin only.', inputSchema: obj({ app: APP, email: str('Their email address.') }, ['app', 'email']) },
+  { name: 'remove_editor', title: 'Remove an editor', destructive: true, description: 'Stop someone changing the app. They lose access to its code at once. Owner or admin only.', inputSchema: obj({ app: APP, email: str('Their email address.') }, ['app', 'email']) },
+  { name: 'set_own_web_address', title: 'Own web address', description: 'Make the app answer on a domain the owner already has, e.g. "game.example.com" (plans that include it). The owner points it here with a CNAME record to the app\'s address; the answer says whether that is done yet. An empty domain goes back to the app\'s own address only. Buying a new domain name is done on the App Factory website.', inputSchema: obj({ app: APP, domain: str('The domain, or "" to remove it.') }, ['app', 'domain']) },
   { name: 'set_review', title: 'Review before live', description: 'Turn "review before live" on or off. On: everyone works on their own branch and nothing goes live until the app\'s owner, or the owner\'s AI, approves it. Off: changes go live as soon as they are saved.', inputSchema: obj({ app: APP, on: { type: 'boolean' } }, ['app', 'on']) },
   { name: 'enable_storage', title: 'Turn on shared storage', description: 'Give the app its own Postgres database, backed up nightly. The app restarts with a DATABASE_URL setting. Safe to call again: it repairs the setting and keeps the data.', inputSchema: obj({ app: APP }, ['app']) },
   { name: 'list_changes', title: 'Changes waiting for review', read: true, description: 'With review on: every change waiting to go live. For each: whose it is, what it says it does, which files it touches, whether it is out of date with the live version, and which other waiting changes touch the same files. Start here when managing several people\'s requests.', inputSchema: obj({ app: APP }, ['app']) },
@@ -137,7 +149,7 @@ When review is on, each person's changes wait on their own branch. If you act fo
 
 Plans: whoami and get_app show what the owner's plan allows (apps, memory, database, builds a day). When a limit stops you, say so plainly and tell the person what would lift it; don't work around it. Builds run one at a time, so a state of "queued" only means waiting.
 
-The connector acts as the signed-in person. Opening paths that skip sign-in and removing an app are done by a person on the App Factory website.`;
+The connector acts as the signed-in person. Opening paths that skip sign-in, buying a domain name and removing an app are done by a person on the App Factory website. Everything else on an app's card can be done here: create_app takes who can open it, editors, review, shared storage and an own web address in one call.`;
 
 // A tool that answers with something other than one block of JSON text (an image) puts
 // its content blocks under this key.
@@ -151,6 +163,7 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
   const brand = (t) => (org === 'eWATER' ? t : t.replaceAll('eWATER', org));
   const toolDefs = TOOLS.map((t) => {
     const d = JSON.parse(brand(JSON.stringify(t)));
+    if (d.name === 'create_app' && cfg.publicApps) d.inputSchema.properties.who_can_open.enum = ['all', 'selected', 'owner', 'public'];
     if (d.name === 'set_access' && cfg.publicApps) {
       d.inputSchema.properties.mode.enum = ['all', 'selected', 'owner', 'public'];
       d.description += ' "public" opens the app to anyone on the web, with no sign-in.';
@@ -364,10 +377,47 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
       return { apps: (await registry.all()).filter((a) => canSee(a, user)).map((a) => summary(a, user)) };
     },
 
-    async create_app(user, { name, description }) {
+    async create_app(user, { name, description, who_can_open, people, editors: editorEmails, review_before_live, shared_storage, own_web_address }) {
+      const list = (v) => (Array.isArray(v) ? v : typeof v === 'string' && v ? v.split(/[\s,;]+/) : []).map((e) => String(e).trim()).filter(Boolean);
       const r = await ops.create(user, { name, description }, { requireGithub: false });
       if (r.error) fail(r.error);
-      return { ...summary(r.app, user), next: 'Setting up takes a few minutes. Call get_app until state is "ready", then read APP.md and CLAUDE.md.' };
+      const app = r.app;
+      // Everything else asked for: done now where it can be, the rest as soon as setup finishes.
+      // A setting that is refused doesn't undo the app; the answer says what didn't happen.
+      const done = {}; const problems = [];
+      if (who_can_open) {
+        const a = await ops.setAccess(app, user, who_can_open, list(people).join(','));
+        if (a.error) problems.push(a.error);
+        else {
+          done.who_can_open = accessMode(app);
+          if (a.invited?.sent.length) done.emailed_link_to = a.invited.sent;
+          if (a.invited?.notSent.length) problems.push(`Not emailed (send them https://${app.slug}.${cfg.appsDomain}): ${a.invited.notSent.join(', ')}`);
+        }
+      } else if (list(people).length) problems.push('"people" only counts with who_can_open "selected"; nobody was added.');
+      const added = [];
+      for (const email of list(editorEmails)) {
+        const e = await ops.addEditor(app, user, email);
+        if (e.error) { problems.push(e.error); continue; }
+        added.push(email.toLowerCase());
+        if (e.invited?.notSent.length) problems.push(`${email} is an editor but wasn't emailed: tell them to sign in at ${cfg.publicUrl}.`);
+      }
+      if (added.length) done.editors = added;
+      if (own_web_address) {
+        const d = await ops.setDomain(app, user, own_web_address);
+        if (d.error) problems.push(d.error);
+        else done.own_web_address = { host: d.host, note: d.note };
+      }
+      if (review_before_live || shared_storage) {
+        app.pendingSetup = { review: !!review_before_live, storage: !!shared_storage, byName: user.name };
+        await registry.put(app);
+        done.when_setup_finishes = [review_before_live && 'review before live turns on', shared_storage && 'shared storage turns on (the app restarts once with DATABASE_URL)'].filter(Boolean);
+      }
+      return {
+        ...summary(app, user),
+        ...(Object.keys(done).length ? { configured: done } : {}),
+        ...(problems.length ? { not_done: problems } : {}),
+        next: 'Setting up takes a few minutes. Call get_app until state is "ready", then read APP.md and CLAUDE.md. Settings (environment variables such as API keys) can be set with set_setting once it is ready.',
+      };
     },
 
     async get_app(user, { app: slug }) {
@@ -653,6 +703,33 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
         emailed: r.invited?.sent.length ? r.invited.sent : undefined,
         not_emailed: r.invited?.notSent.length ? { people: r.invited.notSent, note: `Tell them to open https://${app.slug}.${cfg.appsDomain} and sign in with Google using that address.` } : undefined,
       };
+    },
+
+    async add_editor(user, { app: slug, email }) {
+      const app = await find(user, slug, 'manage');
+      const r = await ops.addEditor(app, user, email);
+      if (r.error) fail(r.error);
+      const to = String(email).trim().toLowerCase();
+      return {
+        app: app.slug,
+        editors: (app.editors || []).map((e) => e.email),
+        emailed: r.invited?.sent.length ? r.invited.sent : undefined,
+        not_emailed: r.invited?.notSent.length ? `${to} wasn't emailed. Tell them to sign in at ${cfg.publicUrl} with Google using that address, then add the App Factory connector to their AI.` : undefined,
+      };
+    },
+
+    async remove_editor(user, { app: slug, email }) {
+      const app = await find(user, slug, 'manage');
+      const r = await ops.removeEditor(app, user, email);
+      if (r.error) fail(r.error);
+      return { app: app.slug, editors: (app.editors || []).map((e) => e.email) };
+    },
+
+    async set_own_web_address(user, { app: slug, domain }) {
+      const app = await find(user, slug, 'manage');
+      const r = await ops.setDomain(app, user, domain);
+      if (r.error) fail(r.error);
+      return { app: app.slug, own_web_address: r.host ? `https://${r.host}` : null, note: r.note || (r.host ? 'It points here and works now.' : 'Back to its own address only.') };
     },
 
     async set_review(user, { app: slug, on }) {

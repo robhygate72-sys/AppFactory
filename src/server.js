@@ -111,7 +111,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   const ghOAuth = deps.ghOAuth || createGithubOAuth(cfg);
   const GH_COOKIE = 'af_gh';
   const guidance = deps.guidance || createGuidance({ cfg, log: deps.log || console, ...(deps.guidanceClone ? { clone: deps.guidanceClone } : {}) });
-  const provisioner = deps.provisioner || createProvisioner({ cfg, github, coolify, registry, gate, guidance, limits, queue, log: deps.log || console, ...deps.provisionerOptions });
+  const provisioner = deps.provisioner || createProvisioner({ onReady: (app) => ops.applyPendingSetup(app), cfg, github, coolify, registry, gate, guidance, limits, queue, log: deps.log || console, ...deps.provisionerOptions });
   review = createReview({ cfg, github, coolify, registry, provisioner, log: deps.log || console });
   const databases = deps.databases || createDatabases({ cfg, coolify, ...(deps.databaseConnect ? { connect: deps.databaseConnect } : {}) });
   service = createService({ cfg, registry, billing, limits, coolify, databases, github, provisioner, gate, queue, mailer, log: deps.log || console });
@@ -264,6 +264,62 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       await registry.put(app);
       const added = app.access.mode === 'selected' ? emails.filter((e) => !before.includes(e) && e !== user.email) : [];
       return { app, invited: added.length ? await mailer.invite('viewer', app, added, user) : null };
+    },
+    // Editors: people who change the app with their AI. Each newly added one is emailed.
+    async addEditor(app, user, email) {
+      const el = limits.forApp(app).editorsPerApp;
+      if (el != null && (app.editors || []).length >= el) {
+        return { error: `${app.name}: this plan allows ${el} editor${el === 1 ? '' : 's'} for an app.${limits.forApp(app).plan === 'starter' ? ' Pro allows more.' : ''}` };
+      }
+      const err = await editors.add(app, email, user);
+      if (err) return { error: `${app.name}: ${err}` };
+      const to = String(email).trim().toLowerCase();
+      return { app, invited: await mailer.invite('editor', app, [to], user) };
+    },
+    async removeEditor(app, user, email) {
+      const err = await editors.remove(app, email);
+      return err ? { error: `${app.name}: ${err}` } : { app };
+    },
+    // The app on a domain its owner brought (plans that include it). Empty: back to its own address.
+    async setDomain(app, user, domain) {
+      const parsed = parseDomain(domain, cfg);
+      if (parsed.error) return { error: `${app.name}: ${parsed.error}` };
+      if (parsed.host && !limits.forApp(app).customDomains) return { error: `${app.name}: an own web address is part of Pro.` };
+      if (app.domain?.bought && parsed.host !== app.domain.host) return { error: `${app.name}: ${app.domain.host} was bought here and is paid for yearly. To stop it, cancel it under Billing.` };
+      const taken = parsed.host ? registry.forDomain?.(parsed.host) : null;
+      if (taken && taken.slug !== app.slug) return { error: `${app.name}: ${parsed.host} is already used by another app.` };
+      let note = null;
+      if (!parsed.host) delete app.domain;
+      else {
+        // Does the domain point at this server yet? Saved either way; the note says what to do.
+        const lookup = deps.resolveHost || ((h) => dns.resolve4(h));
+        const target = new URL(app.url).host;
+        try {
+          const [theirs, ours] = await Promise.all([withTimeout(lookup(parsed.host), 5000), withTimeout(lookup(target), 5000)]);
+          if (!theirs.some((ip) => ours.includes(ip))) note = `${parsed.host} doesn't point here yet. Add a CNAME record for it that points to ${target}. It starts working within an hour of that.`;
+        } catch {
+          note = `${parsed.host} couldn't be found yet. Add a CNAME record for it that points to ${target}. It starts working within an hour of that.`;
+        }
+        app.domain = { host: parsed.host, live: true, note, by: user.email, at: new Date().toISOString() };
+      }
+      await registry.put(app);
+      if (app.steps?.gated) await gate.writeRoute(app);
+      (deps.log || console).info?.(`[domain] ${user.email} set ${app.slug} to ${parsed.host || 'no domain'}`);
+      return { app, host: parsed.host || null, note };
+    },
+    // Settings chosen when the app was made that need it to be set up first (review needs
+    // its repo, storage its server). Applied once, when setup finishes.
+    async applyPendingSetup(app) {
+      await editors.grantPending(app).catch((e) => (deps.log || console).error?.(`[setup] ${app.slug} editors: ${e.message}`));
+      const p = app.pendingSetup;
+      if (!p) return;
+      delete app.pendingSetup;
+      await registry.put(app);
+      const owner = { email: app.createdBy, name: p.byName || app.createdBy, isAdmin: false };
+      const out = [];
+      if (p.review) out.push(await ops.setReview(app, owner, true));
+      if (p.storage) out.push(await ops.enableStorage(app, owner));
+      for (const r of out) if (r?.error) (deps.log || console).error?.(`[setup] ${app.slug}: ${r.error}`);
     },
     async enableStorage(app, user) {
       if (!app.coolifyUuid) return { error: `${app.name}: the app has to finish setting up first.` };
@@ -765,29 +821,8 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     if (dm && req.method === 'POST') {
       const app = await ownedApp(res, user, dm[1], 'manage');
       if (!app) return;
-      const parsed = parseDomain(form.domain, cfg);
-      if (parsed.error) return renderHome(res, user, { error: `${app.name}: ${parsed.error}`, status: 400 });
-      if (parsed.host && !limits.forApp(app).customDomains) return renderHome(res, user, { error: `${app.name}: an own web address is part of Pro.`, status: 400 });
-      if (app.domain?.bought && parsed.host !== app.domain.host) return renderHome(res, user, { error: `${app.name}: ${app.domain.host} was bought here and is paid for yearly. To stop it, cancel it under Billing.`, status: 400 });
-      const taken = parsed.host ? registry.forDomain?.(parsed.host) : null;
-      if (taken && taken.slug !== app.slug) return renderHome(res, user, { error: `${app.name}: ${parsed.host} is already used by another app.`, status: 400 });
-      if (!parsed.host) delete app.domain;
-      else {
-        // Does the domain point at this server yet? Saved either way; the note says what to do.
-        const lookup = deps.resolveHost || ((h) => dns.resolve4(h));
-        const target = new URL(app.url).host;
-        let note = null;
-        try {
-          const [theirs, ours] = await Promise.all([withTimeout(lookup(parsed.host), 5000), withTimeout(lookup(target), 5000)]);
-          if (!theirs.some((ip) => ours.includes(ip))) note = `${parsed.host} doesn't point here yet. Add a CNAME record for it that points to ${target}. It starts working within an hour of that.`;
-        } catch {
-          note = `${parsed.host} couldn't be found yet. Add a CNAME record for it that points to ${target}. It starts working within an hour of that.`;
-        }
-        app.domain = { host: parsed.host, live: true, note, by: user.email, at: new Date().toISOString() };
-      }
-      await registry.put(app);
-      if (app.steps?.gated) await gate.writeRoute(app);
-      (deps.log || console).info?.(`[domain] ${user.email} set ${app.slug} to ${parsed.host || 'no domain'}`);
+      const r = await ops.setDomain(app, user, form.domain);
+      if (r.error) return renderHome(res, user, { error: r.error, status: 400 });
       return redirect(res, `/#app-${app.slug}`);
     }
 
@@ -796,16 +831,9 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       const app = await ownedApp(res, user, em[1], 'manage');
       if (!app) return;
       try {
-        const el = limits.forApp(app).editorsPerApp;
-        if (em[2] === 'add' && el != null && (app.editors || []).length >= el) {
-          return renderHome(res, user, { error: `${app.name}: this plan allows ${el} editor${el === 1 ? '' : 's'} for an app.${limits.forApp(app).plan === 'starter' ? ' Pro allows more.' : ''}`, status: 400 });
-        }
-        const err = em[2] === 'add' ? await editors.add(app, form.email, user) : await editors.remove(app, form.email);
-        if (err) return renderHome(res, user, { error: `${app.name}: ${err}`, status: 400 });
-        if (em[2] === 'add') {
-          const to = String(form.email).trim().toLowerCase();
-          return renderHome(res, user, { notice: inviteNotice(app, await mailer.invite('editor', app, [to], user), 'edit') });
-        }
+        const r = em[2] === 'add' ? await ops.addEditor(app, user, form.email) : await ops.removeEditor(app, user, form.email);
+        if (r.error) return renderHome(res, user, { error: r.error, status: 400 });
+        if (r.invited) return renderHome(res, user, { notice: inviteNotice(app, r.invited, 'edit') });
       } catch (e) {
         return sendError(res, user, 'That didn\'t work', e.message, 502);
       }

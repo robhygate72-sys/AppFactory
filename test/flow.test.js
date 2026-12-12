@@ -1435,10 +1435,10 @@ test('an AI tool can make an app, change its code, watch the build and configure
   assert.match(init.json.result.instructions, /read APP\.md and CLAUDE\.md/);
   assert.equal((await rpc(T, 'notifications/initialized', undefined, null)).status, 202);
   const list = (await rpc(T, 'tools/list')).json.result.tools;
-  assert.deepEqual(list.map((x) => x.name), ['whoami', 'list_guidance', 'read_guidance', 'list_apps', 'create_app', 'get_app', 'list_files', 'read_file', 'write_files', 'deploy', 'get_build_status', 'fetch_app_path', 'get_app_logs', 'set_access', 'set_review', 'enable_storage', 'list_changes', 'get_change', 'update_change', 'combine_changes', 'approve_change', 'reject_change', 'get_factory_status', 'list_settings', 'set_setting']);
+  assert.deepEqual(list.map((x) => x.name), ['whoami', 'list_guidance', 'read_guidance', 'list_apps', 'create_app', 'get_app', 'list_files', 'read_file', 'write_files', 'deploy', 'get_build_status', 'fetch_app_path', 'get_app_logs', 'set_access', 'add_editor', 'remove_editor', 'set_own_web_address', 'set_review', 'enable_storage', 'list_changes', 'get_change', 'update_change', 'combine_changes', 'approve_change', 'reject_change', 'get_factory_status', 'list_settings', 'set_setting']);
   assert.ok(list.every((x) => x.inputSchema.type === 'object' && x.description.length > 20));
   assert.equal(list.find((x) => x.name === 'read_file').annotations.readOnlyHint, true);
-  assert.equal(list.some((x) => /delete|remove|open_path/.test(x.name)), false, 'removing an app and opening paths stay on the website');
+  assert.equal(list.some((x) => /delete|remove_app|open_path/.test(x.name)), false, 'removing an app and opening paths stay on the website');
   assert.equal(list.find((x) => x.name === 'reject_change').annotations.destructiveHint, true);
 
   const who = await tool(T, 'whoami');
@@ -1531,6 +1531,29 @@ test('an AI tool can make an app, change its code, watch the build and configure
   const waiting = (await tool(T, 'get_app', { app: 'pump-log' })).waiting_for_review;
   assert.equal(waiting[0].branch, 'edit/dana');
   assert.match((await tool(T, 'nope')).error, /no tool called/);
+
+  // Editors from the connector: added (and told), refused if they can't sign in, removed.
+  let ed = await tool(T, 'add_editor', { app: 'pump-log', email: 'Rob@ewater.services' });
+  assert.deepEqual(ed.editors, ['rob@ewater.services']);
+  assert.match((await tool(T, 'add_editor', { app: 'pump-log', email: 'someone@gmail.com' })).error, /can be added/);
+  ed = await tool(T, 'remove_editor', { app: 'pump-log', email: 'rob@ewater.services' });
+  assert.deepEqual(ed.editors, []);
+
+  // Everything chosen at creation: access and editors at once, review as soon as it's set up.
+  const tank = await tool(T, 'create_app', { name: 'Tank Check', description: 'Tank levels', who_can_open: 'selected', people: ['pat@ewater.services'], editors: ['eve@ewater.services', 'someone@gmail.com'], review_before_live: true });
+  assert.equal(tank.configured.who_can_open, 'selected');
+  assert.deepEqual(tank.configured.editors, ['eve@ewater.services']);
+  assert.match(tank.not_done.join(' '), /can be added/, 'a refused editor is reported, and the app is still made');
+  assert.deepEqual(tank.configured.when_setup_finishes, ['review before live turns on']);
+  assert.ok(await ready(T, 'tank-check'));
+  assert.ok(await waitFor(async () => (await tool(T, 'get_app', { app: 'tank-check' })).review_before_live === true, 5000), 'review turns on when setup finishes');
+  const tc = await tool(T, 'get_app', { app: 'tank-check' });
+  assert.deepEqual(tc.editors, ['eve@ewater.services']);
+  assert.deepEqual(tc.people_who_can_open, ['dana@ewater.services', 'pat@ewater.services']);
+  const dom = await tool(T, 'set_own_web_address', { app: 'tank-check', domain: 'tanks.example.invalid' });
+  assert.equal(dom.own_web_address, 'https://tanks.example.invalid');
+  assert.match(dom.note, /CNAME/, 'says what DNS record to add');
+  assert.equal((await tool(T, 'set_own_web_address', { app: 'tank-check', domain: '' })).own_web_address, null);
 });
 
 test('through the connector a person can do only what they could do on the website', async () => {

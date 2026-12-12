@@ -191,6 +191,7 @@ export function createProvisioner({
   limits = null,
   queue = null,
   log = console,
+  onReady = null,
   checkInternal = makeInternalCheck(cfg),
   checkGate = makeGateCheck(cfg),
   checkOpen = makeOpenCheck(cfg),
@@ -481,6 +482,8 @@ export function createProvisioner({
       app.readyAt = new Date(now()).toISOString();
       await save();
       log.info?.(`[provision] ${app.slug} ready`);
+      // After this run has finished, so what it starts (a rebuild for storage) can run.
+      if (onReady) setTimeout(() => Promise.resolve(onReady(app)).catch((e) => log.error?.(`[provision] ${app.slug} after setup: ${e.message}`)), 0);
     } catch (e) {
       app.status = 'failed';
       app.error = e.message;
