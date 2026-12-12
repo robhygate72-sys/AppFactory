@@ -116,6 +116,17 @@ export function loadConfig(env = process.env) {
     traefikDir: env.TRAEFIK_DYNAMIC_DIR || '',
     gateUrl: (env.GATE_URL || '').replace(/\/$/, ''),
 
+    // The legal documents (legal/*.md, src/legal.js): HyTech's details, filled into them.
+    legalName: (env.LEGAL_NAME || '').trim(),
+    legalCompanyNumber: (env.LEGAL_COMPANY_NUMBER || '').trim(),
+    legalAddress: (env.LEGAL_ADDRESS || '').trim(),
+    legalEmailDomain: (env.LEGAL_EMAIL_DOMAIN || '').trim().toLowerCase(),
+    serverRegion: (env.SERVER_REGION || '').trim(),
+    termsEffectiveDate: (env.TERMS_EFFECTIVE_DATE || '12 December 2026').trim(),
+    // Everyone must agree to the Terms before using App Factory. On by default where apps
+    // can be public and paid plans are on (a public App Factory); off for eWATER's.
+    requireTerms: env.REQUIRE_TERMS ? env.REQUIRE_TERMS === 'true' : env.PUBLIC_APPS === 'true' && !!env.STRIPE_SECRET_KEY,
+
     // Domain names bought for apps (src/domains.js): through Cloudflare Registrar into
     // the account that runs App Factory, and paid for yearly on top of the plan. Off
     // unless the token and the account are set, and paid plans are on. Who may buy

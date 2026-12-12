@@ -166,6 +166,10 @@ export function createBilling({ cfg, registry, fetchImpl = fetch, log = console,
         success_url: `${cfg.publicUrl}/billing/success?session_id={CHECKOUT_SESSION_ID}`,
         cancel_url: `${cfg.publicUrl}/`,
       };
+      if (cfg.requireTerms) {
+        const site = cfg.marketingHost ? `https://${cfg.marketingHost}` : cfg.publicUrl;
+        form['custom_text[submit][message]'] = `By subscribing you agree to the Terms of Service (${site}/terms) and the Acceptable Use Policy (${site}/acceptable-use). Your plan renews monthly until you cancel.`;
+      }
       if (person.subscription?.customer) form.customer = person.subscription.customer;
       else form.customer_email = user.email;
       const session = await stripe('POST', '/checkout/sessions', form);

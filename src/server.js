@@ -11,7 +11,7 @@ import { createGitHub } from './github.js';
 import { createCoolify } from './coolify.js';
 import { createRegistry } from './registry.js';
 import { createProvisioner, toSlug, validateSlug, isActive } from './provision.js';
-import { loginPage, homePage, adminPage, errorPage, connectPage, guidancePage, setBrand, plansPage, landingPage, limitsPage } from './views.js';
+import { loginPage, homePage, adminPage, errorPage, connectPage, guidancePage, setBrand, plansPage, landingPage, limitsPage, legalPage, acceptPage } from './views.js';
 import { createLimits, FIELDS } from './limits.js';
 import { createBuildQueue } from './queue.js';
 import { createBadge } from './badge.js';
@@ -28,6 +28,7 @@ import { createAppFetch } from './appfetch.js';
 import { createMailer } from './mailer.js';
 import { createDomains } from './domains.js';
 import { VERSION } from './version.js';
+import { isDoc, hasAccepted, TERMS_VERSION, securityTxt, legalDetails } from './legal.js';
 
 const SESSION_COOKIE = 'af_session';
 const STARTED_AT = new Date().toISOString();
@@ -226,6 +227,8 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   // The actions behind the website's buttons, shared with the connector (src/mcp.js).
   // Each returns { error } with a message for the person, or the result.
   const ops = {
+    // The connector works only for people who have agreed to the Terms (where they apply).
+    termsOk: async (email) => !cfg.requireTerms || hasAccepted(await registry.getUser(email)),
     // For get_factory_status: the setup checks an admin would read on /admin.
     async factoryChecks() {
       const gateReady = await gate.proxyFolderReady();
@@ -442,6 +445,10 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       checks.membersError = e.message;
     }
     checks.domains = await domains.status().catch((e) => ({ on: true, error: e.message }));
+    if (cfg.requireTerms) {
+      const users = Object.values(await registry.allUsers());
+      checks.legal = { version: TERMS_VERSION, missing: legalDetails(cfg).missing, accepted: users.filter(hasAccepted).length, people: users.length };
+    }
     checks.traefikDir = await gate.proxyFolderReady();
     checks.verifyAddress = gate.verifyAddress?.();
     checks.protection = [];
@@ -509,6 +516,15 @@ export function createApp(cfg = loadConfig(), deps = {}) {
         res.writeHead(404, { 'content-type': 'text/plain' });
         return res.end('No icon');
       }
+    }
+
+    // The Terms and policies, readable by anyone without signing in, on both addresses.
+    if (cfg.requireTerms && req.method === 'GET' && isDoc(p.slice(1))) {
+      return send(res, 200, legalPage({ cfg, slug: p.slice(1), user: currentUser(req) }), { 'cache-control': 'no-cache' });
+    }
+    if (cfg.requireTerms && req.method === 'GET' && p === '/.well-known/security.txt') {
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=86400' });
+      return res.end(securityTxt(cfg));
     }
 
     // The sales home page, on its own address (MARKETING_HOST, e.g. appfactory.build).
@@ -611,6 +627,27 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       if (req.method === 'GET' && p === '/gate/login') return redirect(res, `/auth/login?next=${encodeURIComponent(url.pathname + url.search)}`);
       if (req.method === 'GET' && p === '/billing/start') return redirect(res, `/auth/login?next=${encodeURIComponent(url.pathname + url.search)}`);
       return redirect(res, '/');
+    }
+
+    // Everyone agrees to the Terms once (and again when they change) before anything else:
+    // choosing a plan, the dashboard, connecting an AI tool. Someone only opening an app
+    // shared with them (/gate/login) isn't asked: they are the app's visitors, not customers.
+    if (cfg.requireTerms && p !== '/gate/login') {
+      const person = (await registry.getUser(user.email)) || {};
+      if (!hasAccepted(person)) {
+        if (req.method === 'POST') {
+          const f = await readForm(req);
+          if (f.csrf !== user.csrf) return redirect(res, '/');
+          if (p === '/auth/logout') return redirect(res, '/', { 'set-cookie': cookie(SESSION_COOKIE, '', { maxAge: 0, secure }) });
+          if (p !== '/terms/accept') return redirect(res, '/');
+          const next = safePath(String(f.next || '/'));
+          if (f.agree !== '1' || f.start !== '1') return send(res, 400, acceptPage({ user, cfg, next, again: !!person.terms, error: 'Tick both boxes to carry on.' }));
+          await registry.putUser(user.email, { ...((await registry.getUser(user.email)) || {}), terms: { version: TERMS_VERSION, at: new Date().toISOString(), startNow: true } });
+          (deps.log || console).info?.(`[terms] ${user.email} agreed to version ${TERMS_VERSION}`);
+          return redirect(res, next === '/terms/accept' ? '/' : next);
+        }
+        return send(res, 200, acceptPage({ user, cfg, next: safePath(url.pathname + url.search), again: !!person.terms }), { 'cache-control': 'no-store' });
+      }
     }
 
     // Paid plans. Choosing one opens Stripe Checkout with this person's email fixed; the
@@ -756,7 +793,10 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       if (!app) return;
       if (!domains.mayBuy(app, user)) return renderHome(res, user, { error: `${app.name}: a domain name can be bought by the app's owner, on a plan that includes an own web address (Pro).`, status: 403 });
       try {
-        if (bd[2] === 'buy') return redirect(res, await domains.checkoutUrl(user, app, form.name));
+        if (bd[2] === 'buy') {
+          if (form.ack !== '1') return renderHome(res, user, { error: `${app.name}: tick the box to agree to the Domain Name Terms first.`, status: 400, domainSearch: { slug: app.slug, q: String(form.name || ''), results: [] } });
+          return redirect(res, await domains.checkoutUrl(user, app, form.name));
+        }
         const q = String(url.searchParams.get('q') || '');
         return renderHome(res, user, { domainSearch: { slug: app.slug, q, results: await domains.search(q) } });
       } catch (e) {

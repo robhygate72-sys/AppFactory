@@ -873,6 +873,7 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
     if (!fn) return { isError: true, content: [{ type: 'text', text: `There is no tool called "${name}".` }] };
     try {
       throttle(user.email);
+      if (ops.termsOk && !(await ops.termsOk(user.email))) return { isError: true, content: [{ type: 'text', text: `Before using ${org} App Factory, ${user.email} has to agree to its Terms of Service. Open ${cfg.publicUrl}, sign in and agree, then try again.` }] };
       const result = await fn(user, args && typeof args === 'object' ? args : {});
       if (result && result[RAW]) return { content: result[RAW] };
       return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };

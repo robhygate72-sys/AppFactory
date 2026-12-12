@@ -279,7 +279,7 @@ test('people added to an app are emailed, may sign in, and are shown plans inste
   const mails = [];
   const mailFetch = async (url, opts) => { mails.push({ url, body: JSON.parse(opts.body), auth: opts.headers.authorization }); return { ok: true, json: async () => ({ id: 'm1' }) }; };
   const stripeFetch = async (url) => ({ ok: true, json: async () => (String(url).includes('/prices/') ? { unit_amount: 1500, currency: 'gbp', recurring: { interval: 'month' }, nickname: 'Starter' } : {}) });
-  const cfg = loadConfig({ ...base, APPS_DOMAIN: 'appfactory.build', PUBLIC_URL: 'https://factory.appfactory.build', DATA_DIR: dir, ALLOWED_EMAILS: 'rob@gmail.com', ADMIN_EMAILS: 'rob@gmail.com', ORG_NAME: 'AppFactory.build', STRIPE_SECRET_KEY: 'sk_test', PLANS: 'starter=price_A1:3', MARKETING_HOST: 'appfactory.build', RESEND_API_KEY: 're_test', PUBLIC_APPS: 'true' });
+  const cfg = loadConfig({ ...base, APPS_DOMAIN: 'appfactory.build', PUBLIC_URL: 'https://factory.appfactory.build', DATA_DIR: dir, ALLOWED_EMAILS: 'rob@gmail.com', ADMIN_EMAILS: 'rob@gmail.com', ORG_NAME: 'AppFactory.build', STRIPE_SECRET_KEY: 'sk_test', PLANS: 'starter=price_A1:3', MARKETING_HOST: 'appfactory.build', RESEND_API_KEY: 're_test', PUBLIC_APPS: 'true', REQUIRE_TERMS: 'false' });
   const srv = createApp(cfg, { log: { info() {}, error() {} }, stripeFetch, mailFetch });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   t.after(() => { srv.closeAllConnections?.(); srv.close(); });

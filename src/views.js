@@ -1,5 +1,6 @@
 import { VERSION } from './version.js';
 import { whoMaySignIn, accountPhrase } from './config.js';
+import { DOCS, renderDoc, TERMS_VERSION } from './legal.js';
 
 // The organisation's name on every page, and how sign-in is described. Set once at start-up
 // from ORG_NAME and the sign-in settings (see setBrand), so a public App Factory reads as its own.
@@ -8,6 +9,8 @@ let ACCOUNT = 'your eWATER Google account';
 let PUBLIC_APPS = false;
 let ICON = '';
 let HEADER_BRAND = 'eWATER';
+// Links to the Terms and policies in every footer, where App Factory asks people to agree to them.
+let LEGAL = false;
 export function setBrand(cfg) {
   BRAND = cfg.orgName || 'eWATER';
   // "AppFactory.build App Factory" says the name twice: a name that already is App Factory
@@ -16,7 +19,10 @@ export function setBrand(cfg) {
   ICON = cfg.siteIcon ? '/icon.svg' : '';
   ACCOUNT = accountPhrase(cfg);
   PUBLIC_APPS = !!cfg.publicApps;
+  LEGAL = !!cfg.requireTerms;
 }
+
+const legalLinks = () => (LEGAL ? DOCS.map(([slug, title]) => `<a href="/${slug}">${esc(title)}</a>`).join(' · ') : '');
 
 export const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -82,7 +88,43 @@ export function layout({ title, user, body, refresh }) {
 <header>${ICON ? `<img src="${ICON}" alt="" style="width:32px;height:32px;border-radius:8px">` : ''}<div class="logo">${HEADER_BRAND ? `${esc(HEADER_BRAND)} ` : ''}<span>App Factory</span></div><div class="sp"></div>
 ${user ? `${user.isAdmin ? '<a href="/admin">Admin</a>' : ''}<a href="/">Apps</a>${user.picture ? `<img src="${esc(user.picture)}" alt="">` : ''}<form method="post" action="/auth/logout" style="margin:0"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><button class="ghost" style="padding:4px 10px;font-size:13px">Sign out</button></form>` : ''}
 </header><main>${body}</main>
-<footer>App Factory ${esc(VERSION)}</footer></body></html>`;
+<footer>${LEGAL ? `<div style="margin-bottom:6px">${legalLinks()}</div>` : ''}App Factory ${esc(VERSION)}</footer></body></html>`;
+}
+
+// One of the Terms or policies, as a page anyone can read without signing in.
+export function legalPage({ cfg, slug, user = null }) {
+  const title = DOCS.find(([s2]) => s2 === slug)?.[1] || 'Terms';
+  return layout({
+    title,
+    user,
+    body: `<style>.legal{max-width:760px}.legal h1{margin-bottom:12px}.legal h3{margin:22px 0 6px;font-size:16px}.legal li{margin:4px 0}.legal ol ol{list-style:lower-alpha}.legal .tbl{overflow-x:auto}.legal table{margin:8px 0}.legal p,.legal li{line-height:1.6}</style>
+<p class="meta" style="margin:0 0 10px">${DOCS.map(([s2, t]) => (s2 === slug ? `<b>${esc(t)}</b>` : `<a href="/${s2}">${esc(t)}</a>`)).join(' · ')}</p>
+<article class="card legal">${renderDoc(slug, cfg)}</article>`,
+  });
+}
+
+// Asked once of everyone before they use App Factory (and again when the Terms change).
+export function acceptPage({ user, cfg, next = '/', error, again = false }) {
+  const link = (slug, text) => `<a href="/${slug}" target="_blank" rel="noopener">${esc(text)}</a>`;
+  return layout({
+    title: 'Before you start',
+    user,
+    body: `<div class="card" style="max-width:640px"><h1>${again ? 'Our terms have changed' : 'Before you start'}</h1>
+<p class="lead">${again ? 'Please read and agree to the updated terms to carry on.' : `Welcome to ${esc(BRAND)}. Please read and agree to how it works.`}</p>
+<p><b>In short:</b></p>
+<ul>
+<li>You are responsible for your apps and everything in them, including code your AI writes.</li>
+<li>No illegal, harmful or deceptive apps: no scams, phishing, malware, hate, harassment, sexual content, or anything that puts children at risk. The full list is in the ${link('acceptable-use', 'Acceptable Use Policy')}.</li>
+<li>We can remove an app or close an account that breaks the rules, without notice for serious cases, and report crimes to the police.</li>
+<li>If your apps collect personal data, you are responsible for it under data protection law; we look after it for you as set out in the ${link('data-processing', 'Data Processing Addendum')}.</li>
+</ul>
+${error ? `<div class="err">${esc(error)}</div>` : ''}
+<form method="post" action="/terms/accept" style="margin-top:14px"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><input type="hidden" name="next" value="${esc(next)}">
+<label style="font-weight:400;display:flex;gap:10px;align-items:flex-start"><input type="checkbox" name="agree" value="1" required style="width:auto;margin-top:4px"><span>I am 18 or over, and I agree to the ${link('terms', 'Terms of Service')}, the ${link('acceptable-use', 'Acceptable Use Policy')} and the ${link('privacy', 'Privacy Policy')}, including the ${link('data-processing', 'Data Processing Addendum')}.</span></label>
+<label style="font-weight:400;display:flex;gap:10px;align-items:flex-start"><input type="checkbox" name="start" value="1" required style="width:auto;margin-top:4px"><span>I ask ${esc(BRAND)} to start my service straight away. If I'm buying as a consumer and cancel within 14 days, I'll pay for the service I've had up to then.</span></label>
+<div style="margin-top:16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><button>Agree and continue</button><span class="meta">Version ${esc(TERMS_VERSION)}</span></div></form>
+<form method="post" action="/auth/logout" style="margin-top:14px"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><button class="ghost small">Sign out instead</button></form></div>`,
+  });
 }
 
 // Shown on an app's own address to someone who is signed in but not on its access list.
@@ -444,7 +486,7 @@ function domainSection(app, { user, lim, domainInfo }) {
     const results = !s ? '' : !s.results.length
       ? (s.q ? '<p class="meta" style="margin:8px 0 0">Nothing found for that. Try another name.</p>' : '')
       : `<div style="margin-top:10px">${s.results.map((r) => r.available
-        ? `<form method="post" action="/apps/${esc(app.slug)}/domain/buy" class="copy" style="margin:6px 0;align-items:center" onsubmit="return confirm('Buy ${esc(r.name)} for ${esc(price(r))}? It renews every year until you cancel. A domain name can\'t be refunded once it is registered.')">${csrf}<input type="hidden" name="name" value="${esc(r.name)}"><span style="flex:1"><b>${esc(r.name)}</b> <span class="meta">${esc(price(r))}</span></span><button class="small">Buy</button></form>`
+        ? `<form method="post" action="/apps/${esc(app.slug)}/domain/buy" class="copy" style="margin:6px 0;align-items:center" onsubmit="return confirm('Buy ${esc(r.name)} for ${esc(price(r))}? It renews every year until you cancel. A domain name can\'t be refunded once it is registered.')">${csrf}<input type="hidden" name="name" value="${esc(r.name)}"><span style="flex:1"><b>${esc(r.name)}</b> <span class="meta">${esc(price(r))}</span><label class="meta" style="font-weight:400;display:flex;gap:6px;align-items:flex-start;margin:4px 0 0"><input type="checkbox" name="ack" value="1" required style="width:auto;margin-top:3px"><span>I agree to the <a href="/domain-terms" target="_blank" rel="noopener">Domain Name Terms</a>: ${esc(BRAND)} holds the name, and it can't be refunded once registered.</span></label></span><button class="small">Buy</button></form>`
         : `<div class="meta" style="margin:6px 0"><s>${esc(r.name)}</s> ${esc(r.reason)}</div>`).join('')}</div>`;
     buy = `<h4 style="margin:12px 0 4px">Buy a domain</h4>
 <p class="meta" style="margin:0 0 8px">We register it, point it at this app and renew it each year. It's charged yearly, on top of your plan.</p>
@@ -803,6 +845,7 @@ ${row('App protection', (checks.protection || []).length ? checks.protection.map
   }).join('') : '<span class="meta">No apps yet.</span>')}
 ${row('Shared storage', storageRow(checks.storage))}
 ${row('Domain names', domainsRow(checks.domains))}
+${checks.legal ? row('Terms', `Version <code>${esc(checks.legal.version)}</code>: ${esc(checks.legal.accepted)} of ${esc(checks.legal.people)} people have agreed. ${checks.legal.missing.length ? `<span class="err" style="display:inline-block;margin:4px 0">The published terms show "[to be confirmed]" until these are set: ${checks.legal.missing.map(esc).join(', ')}</span>` : 'All of HyTech\'s details are filled in.'} <a href="/terms">Read them</a>`) : ''}
 ${row('Version', `<code>${esc(VERSION)}</code> (version number, then the commit that is running)`)}
 ${cfg.allowedDomains.length ? row('Allowed Google domains', cfg.allowedDomains.map(esc).join(', ')) : ''}
 ${cfg.allowedEmails.length ? row('Invited people', cfg.allowedEmails.map(esc).join(', ')) : ''}
@@ -866,6 +909,7 @@ export function plansPage({ user, cfg, plans, chosen, error }) {
 <p class="lead">You're signed in as <b>${esc(user.email)}</b>. Pick a plan to start making apps. Payment is handled by Stripe, and you can change or cancel at any time.</p>
 ${error ? `<div class="err">${esc(error)}</div>` : ''}
 ${plans.length ? `<div class="plans">${planCards(plans, { action: (p) => `/billing/start?plan=${encodeURIComponent(p.id)}`, chosen })}</div>` : '<div class="card">Plans are being set up. Please check back soon.</div>'}
+${LEGAL ? `<p class="meta">Your plan renews monthly until you cancel. ${legalLinks()}</p>` : ''}
 <p class="meta">Wrong account? <form method="post" action="/auth/logout" style="display:inline"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><button class="ghost small">Sign out</button></form></p>`,
   });
 }
@@ -972,10 +1016,10 @@ ${plans.length ? `<div class="plans">${planCards(plans, { action: (p) => `${f}/b
 <details><summary>What are the limits?</summary><p>Each plan sets how many apps you can have, and how much memory, processor time, database space, visits a month and how many builds a day each one gets. Starter apps go to sleep when nobody is using them and wake on the next visit; Pro apps are always on and can use your own domain. The plans above list them. If an app outgrows Starter, moving to Pro raises its limits within a few minutes.</p></details>
 <details><summary>What is the "Built with" line?</summary><p>On Starter, a small grey line at the top of your apps says "Built with ${name}". Pro turns it off.</p></details>
 <details><summary>Who can see my apps?</summary><p>A new app opens for you alone. You can add named people, or make it public for anyone on the web.</p></details>
-<details><summary>Can I cancel?</summary><p>Yes, any time, from Manage billing. When your plan ends you can no longer change your apps${pauseDays ? `, and after ${pauseDays} days they are paused. Nothing is deleted: choose a plan again and they start within a few minutes` : ''}.</p></details>
+<details><summary>Can I cancel?</summary><p>Yes, any time, from Manage billing. When your plan ends you can no longer change your apps${pauseDays ? `, and after ${pauseDays} days they are paused. They are kept for at least 90 days: choose a plan again and they start within a few minutes` : ''}.</p></details>
 </div></section>
 
-<div class="wrap"><footer><span>${name}</span><span class="sp" style="flex:1"></span>${shareBox({ url: `https://${cfg.marketingHost || new URL(f).host}/${r ? `?${r}` : ''}`, title: cfg.orgName || 'App Factory', text: `Describe an app and your AI builds it: ${cfg.orgName || 'App Factory'} works with Claude and ChatGPT.`, label: 'Share' })}<a href="${esc(login)}">Sign in</a><a href="#plans">Plans</a></footer></div>
+<div class="wrap"><footer><span>${name}</span><span class="sp" style="flex:1"></span>${shareBox({ url: `https://${cfg.marketingHost || new URL(f).host}/${r ? `?${r}` : ''}`, title: cfg.orgName || 'App Factory', text: `Describe an app and your AI builds it: ${cfg.orgName || 'App Factory'} works with Claude and ChatGPT.`, label: 'Share' })}<a href="${esc(login)}">Sign in</a><a href="#plans">Plans</a></footer>${cfg.requireTerms ? `<p style="font-size:13px;color:var(--muted);padding:0 0 28px;margin:0;display:flex;gap:6px 14px;flex-wrap:wrap">${DOCS.map(([slug, title]) => `<a href="/${slug}" style="color:inherit">${esc(title)}</a>`).join('')}</p>` : ''}</div>
 ${shareScript}</body></html>`;
 }
 

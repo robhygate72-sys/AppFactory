@@ -18,7 +18,7 @@ import { sign } from '../src/session.js';
 
 const quiet = { info() {}, error() {} };
 const tmp = () => fs.mkdtemp(path.join(os.tmpdir(), 'af-limits-'));
-const base = { PUBLIC_URL: 'https://factory.appfactory.build', SESSION_SECRET: 'z'.repeat(40), APPS_DOMAIN: 'apps.appfactory.build', ORG_NAME: 'AppFactory.build', PUBLIC_APPS: 'true', MARKETING_HOST: 'appfactory.build', ADMIN_EMAILS: 'rob@gmail.com', ALLOWED_EMAILS: 'friend@gmail.com' };
+const base = { PUBLIC_URL: 'https://factory.appfactory.build', SESSION_SECRET: 'z'.repeat(40), APPS_DOMAIN: 'apps.appfactory.build', ORG_NAME: 'AppFactory.build', PUBLIC_APPS: 'true', MARKETING_HOST: 'appfactory.build', ADMIN_EMAILS: 'rob@gmail.com', ALLOWED_EMAILS: 'friend@gmail.com', REQUIRE_TERMS: 'false' };
 const bigHost = async () => ({ totalMb: 4096, availableMb: 3000, load: 0.1, cpus: 2, diskFreeGb: 60, diskTotalGb: 80 });
 
 // Who is on which plan, standing in for Stripe.

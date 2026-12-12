@@ -151,6 +151,10 @@ export function createDomains({ cfg, registry, billing, gate, limits, fetchImpl 
       form[`metadata[${k}]`] = v;
       form[`subscription_data[metadata][${k}]`] = v;
     }
+    if (cfg.requireTerms) {
+      const site = cfg.marketingHost ? `https://${cfg.marketingHost}` : cfg.publicUrl;
+      form['custom_text[submit][message]'] = `${name} is registered in ${cfg.orgName}'s name for your app and renewed yearly until you cancel. It can't be refunded once registered. Domain Name Terms: ${site}/domain-terms`;
+    }
     if (person.subscription?.customer) form.customer = person.subscription.customer;
     else form.customer_email = norm(user.email);
     const session = await billing.stripe('POST', '/checkout/sessions', form);

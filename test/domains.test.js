@@ -8,6 +8,7 @@ import path from 'node:path';
 import { loadConfig } from '../src/config.js';
 import { cleanDomain, yearlyPrice } from '../src/domains.js';
 import { sign } from '../src/session.js';
+import { TERMS_VERSION } from '../src/legal.js';
 
 const quiet = { info() {}, error() {} };
 
@@ -95,7 +96,7 @@ async function setup(t, { registerFails = false, sandbox = false } = {}) {
   const mk = (slug, owner) => ({ slug, name: slug, url: `https://${slug}.apps.example.com`, createdBy: owner, createdAt: '2026-12-01T00:00:00.000Z', status: 'ready', coolifyUuid: `uuid-${slug}`, steps: { repo: true, gated: true }, access: { mode: 'owner', emails: [] }, repoUrl: 'https://github.com/x/y' });
   await fs.writeFile(path.join(dir, 'apps.json'), JSON.stringify({
     apps: { bakery: mk('bakery', 'pat@outlook.com'), blog: mk('blog', 'sam@outlook.com') },
-    users: { 'pat@outlook.com': { subscription: sub('sub_pat', 'pro') }, 'sam@outlook.com': { subscription: sub('sub_sam', 'starter') } },
+    users: { 'pat@outlook.com': { subscription: sub('sub_pat', 'pro'), terms: { version: TERMS_VERSION } }, 'sam@outlook.com': { subscription: sub('sub_sam', 'starter'), terms: { version: TERMS_VERSION } }, 'rob@gmail.com': { terms: { version: TERMS_VERSION } } },
   }));
   const srv = createApp(cfg, { log: quiet, stripeFetch, cloudflareFetch, coolify: { getApp: async () => ({ status: 'running:healthy' }) }, domainOptions: { sleep: async () => {} } });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -133,7 +134,7 @@ test('a Pro owner searches, pays through Stripe, and the domain is registered, p
 
   // Buy: off to Stripe for a yearly charge of exactly the price shown, on Pat's customer.
   const csrf = await s.csrfOf(pat);
-  r = await fetch(`${s.url}/apps/bakery/domain/buy`, { method: 'POST', headers: { cookie: pat, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ name: 'PatsBakery.com', csrf }), redirect: 'manual' });
+  r = await fetch(`${s.url}/apps/bakery/domain/buy`, { method: 'POST', headers: { cookie: pat, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ name: 'PatsBakery.com', csrf, ack: '1' }), redirect: 'manual' });
   assert.equal(r.headers.get('location'), 'https://checkout.stripe.test/cs_1');
   const co = s.stripe.find((x) => x.path === '/v1/checkout/sessions').body;
   assert.equal(co.mode, 'subscription');
@@ -143,6 +144,7 @@ test('a Pro owner searches, pays through Stripe, and the domain is registered, p
   assert.equal(co.customer, 'cus_sub_pat');
   assert.equal(co['subscription_data[metadata][kind]'], 'domain');
   assert.equal(co['subscription_data[metadata][domain]'], 'patsbakery.com');
+  assert.match(co['custom_text[submit][message]'], /can't be refunded once registered/);
   assert.equal(s.registered.size, 0, 'still nothing registered: payment comes first');
 
   // Stripe confirms the payment (twice, as it does): registered once, with auto-renew.
@@ -206,14 +208,14 @@ test('domains are for the owner on the right plan; a taken name is refused befor
   assert.match(await (await fetch(s.url, { headers: { cookie: sam } })).text(), /On Pro, this app can live at its own domain/);
   let r = await fetch(`${s.url}/apps/blog/domain/search?q=x.com`, { headers: { cookie: sam } });
   assert.equal(r.status, 403);
-  r = await fetch(`${s.url}/apps/blog/domain/buy`, { method: 'POST', headers: { cookie: sam, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ name: 'x.com', csrf: await s.csrfOf(sam) }), redirect: 'manual' });
+  r = await fetch(`${s.url}/apps/blog/domain/buy`, { method: 'POST', headers: { cookie: sam, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ name: 'x.com', csrf: await s.csrfOf(sam), ack: '1' }), redirect: 'manual' });
   assert.equal(r.status, 403);
   // Someone else's app can't be given a domain at all.
   r = await fetch(`${s.url}/apps/bakery/domain/search?q=x.com`, { headers: { cookie: sam } });
   assert.equal(r.status, 404);
 
   const pat = s.session('pat@outlook.com');
-  r = await fetch(`${s.url}/apps/bakery/domain/buy`, { method: 'POST', headers: { cookie: pat, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ name: 'taken.com', csrf: await s.csrfOf(pat) }), redirect: 'manual' });
+  r = await fetch(`${s.url}/apps/bakery/domain/buy`, { method: 'POST', headers: { cookie: pat, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ name: 'taken.com', csrf: await s.csrfOf(pat), ack: '1' }), redirect: 'manual' });
   assert.equal(r.status, 400);
   assert.match(await r.text(), /taken\.com is already taken/);
   assert.equal(s.stripe.filter((x) => x.path === '/v1/checkout/sessions').length, 0);
