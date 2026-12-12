@@ -297,7 +297,7 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
         email: user.email, name: user.name, admin: user.isAdmin, connected_through: user.client,
         github_account: profile.verified ? profile.githubUser : null,
         apps_you_own: (await registry.all()).filter((a) => a.createdBy === user.email).length,
-        max_apps: user.isAdmin ? null : cfg.maxAppsPerUser,
+        max_apps: ops.maxApps ? ops.maxApps(user) : user.isAdmin ? null : cfg.maxAppsPerUser,
         app_factory: cfg.publicUrl,
       };
     },

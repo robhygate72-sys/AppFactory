@@ -237,6 +237,14 @@ The same code runs a second App Factory for people outside eWATER. Nothing chang
 - **Public apps.** With `PUBLIC_APPS=true`, an app's owner can choose **Anyone on the web** under **Who can open it** (or `set_access` with `"public"` through the connector). The route still passes through the gate, which then lets every request in with `X-Auth-Email` blank, whatever the caller sent. A visitor who wants the app to know them signs in at `/_af/login`. The deploy check asks `/_af/login` instead of `/` for these apps, since only App Factory's route answers it. An app marked public on an instance where the setting is off stays behind sign-in.
 - **A personal GitHub owner.** There are no organisation members, so App Factory only invites people to each repo. The template repo must be readable with `GITHUB_TOKEN`, so keep a copy of the template under the same account.
 
+## Paid plans and the sales page
+
+With `STRIPE_SECRET_KEY` and `PLANS` set, anyone Google has verified can sign in, but until they have a plan they see only the plans. Choosing one opens Stripe Checkout with their Google email fixed. Stripe's signed webhook (`/stripe/webhook`, checked with `STRIPE_WEBHOOK_SECRET`) records the plan, and from then on the website, the gate and the connector let them in, with the plan's app limit. A cancelled or unpaid subscription takes the plan away at once. **Manage billing** on the home page opens Stripe's customer portal. People on `ALLOWED_EMAILS` or `ALLOWED_GOOGLE_DOMAINS` are unaffected and keep `MAX_APPS_PER_USER`.
+
+A paying customer's new app opens for its owner only, so customers don't see each other's apps unless an owner chooses to share.
+
+`MARKETING_HOST` (for example `appfactory.build`) shows the sales home page on that address; add the address to App Factory's domains in Coolify. Every price on it is read from Stripe; with no plans set it says plans are on their way.
+
 ## Version
 
 Every page shows the version at the bottom, and so does the Admin page: the number from `package.json`, then the commit that is running, for example `0.2.0+8bc460c`. The commit comes from Coolify (`SOURCE_COMMIT`), so it says what is actually deployed.

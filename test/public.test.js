@@ -162,3 +162,110 @@ test('two App Factories sharing the data folder (as during a deploy) see each ot
   assert.ok(await fresh.get('robs-first-demo'), 'the app made by the old one is kept');
   assert.ok(await fresh.getUser('rob@gmail.com'));
 });
+
+test('paid plans: guests see plans only; Stripe signs in members and takes them out again', async (t) => {
+  const { createApp } = await import('../src/server.js');
+  const { verifyStripeSignature, parsePlans } = await import('../src/billing.js');
+  const crypto = (await import('node:crypto')).default;
+  const os = (await import('node:os')).default;
+  const fs = (await import('node:fs/promises')).default;
+  const path = (await import('node:path')).default;
+  const { sign } = await import('../src/session.js');
+
+  assert.deepEqual(parsePlans('starter=price_A1:3, pro=price_B2:15, bad=nope:1'), [{ id: 'starter', priceId: 'price_A1', maxApps: 3 }, { id: 'pro', priceId: 'price_B2', maxApps: 15 }]);
+
+  const whsec = 'whsec_test';
+  const signed = (body, t = Math.floor(Date.now() / 1000)) => `t=${t},v1=${crypto.createHmac('sha256', whsec).update(`${t}.${body}`).digest('hex')}`;
+  assert.equal(verifyStripeSignature(whsec, '{"a":1}', signed('{"a":1}')), true);
+  assert.equal(verifyStripeSignature(whsec, '{"a":2}', signed('{"a":1}')), false, 'a changed body is refused');
+  assert.equal(verifyStripeSignature(whsec, '{"a":1}', signed('{"a":1}', Math.floor(Date.now() / 1000) - 3600)), false, 'an old signature is refused');
+
+  // A stand-in for Stripe's API.
+  const subs = new Map();
+  const sent = [];
+  const stripeFetch = async (url, opts = {}) => {
+    const u = new URL(url);
+    const body = opts.body ? Object.fromEntries(new URLSearchParams(opts.body)) : null;
+    sent.push({ method: opts.method, path: u.pathname, body });
+    const json = (o) => ({ ok: true, json: async () => o });
+    if (u.pathname === '/v1/checkout/sessions' && opts.method === 'POST') return json({ id: 'cs_1', url: 'https://checkout.stripe.test/cs_1' });
+    if (u.pathname.startsWith('/v1/subscriptions/')) return json(subs.get(u.pathname.split('/').pop()));
+    if (u.pathname.startsWith('/v1/prices/')) return json({ unit_amount: 1000, currency: 'gbp', recurring: { interval: 'month' }, product: { name: 'Starter' } });
+    return { ok: false, json: async () => ({ error: { message: 'unexpected' } }) };
+  };
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'af-pay-'));
+  const cfg = loadConfig({ ...base, DATA_DIR: dir, ALLOWED_EMAILS: 'rob@gmail.com', ADMIN_EMAILS: 'rob@gmail.com', STRIPE_SECRET_KEY: 'sk_test', STRIPE_WEBHOOK_SECRET: whsec, PLANS: 'starter=price_A1:3,pro=price_B2:15', MARKETING_HOST: 'appfactory.build' });
+  const srv = createApp(cfg, { log: { info() {}, error() {} }, stripeFetch });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => { srv.closeAllConnections?.(); srv.close(); });
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  const session = (email) => `af_session=${encodeURIComponent(sign(cfg.sessionSecret, { email, name: 'Pat Payer', sid: 'sid1' }, 3600))}`;
+  const pat = session('pat@outlook.com');
+
+  // The sales page shows Stripe's price, on its own address only.
+  const landing = await new Promise((resolve, reject) => {
+    // fetch() won't send a different Host header, so ask the way a proxy would.
+    import('node:http').then(({ default: http }) => http.get({ host: '127.0.0.1', port: srv.address().port, path: '/', headers: { host: 'appfactory.build' } }, (res) => {
+      let t = ''; res.on('data', (c) => { t += c; }); res.on('end', () => resolve(t));
+    }).on('error', reject));
+  });
+  assert.match(landing, /£10/);
+  assert.match(landing, /billing\/start\?plan=starter/);
+
+  // A guest sees the plans, and nothing else.
+  let r = await fetch(url, { headers: { cookie: pat } });
+  assert.match(await r.text(), /Choose a plan/);
+  r = await fetch(`${url}/admin`, { headers: { cookie: pat }, redirect: 'manual' });
+  assert.equal(r.status, 303);
+  r = await fetch(`${url}/gate/login?host=x.appfactory.build`, { headers: { cookie: pat }, redirect: 'manual' });
+  assert.equal(new URL(r.headers.get('location'), url).pathname, '/');
+
+  // Choosing a plan opens Checkout with their own email fixed.
+  r = await fetch(`${url}/billing/start?plan=pro`, { headers: { cookie: pat }, redirect: 'manual' });
+  assert.equal(r.headers.get('location'), 'https://checkout.stripe.test/cs_1');
+  const checkout = sent.find((s) => s.path === '/v1/checkout/sessions');
+  assert.equal(checkout.body.customer_email, 'pat@outlook.com');
+  assert.equal(checkout.body['line_items[0][price]'], 'price_B2');
+  assert.equal(checkout.body.client_reference_id, 'pat@outlook.com');
+
+  // A forged webhook changes nothing.
+  subs.set('sub_1', { id: 'sub_1', customer: 'cus_1', status: 'active', metadata: { email: 'pat@outlook.com' }, items: { data: [{ price: { id: 'price_B2' } }] } });
+  const event = JSON.stringify({ type: 'checkout.session.completed', data: { object: { mode: 'subscription', subscription: 'sub_1', client_reference_id: 'pat@outlook.com' } } });
+  r = await fetch(`${url}/stripe/webhook`, { method: 'POST', body: event, headers: { 'stripe-signature': 't=1,v1=00' } });
+  assert.equal(r.status, 400);
+  assert.match(await (await fetch(url, { headers: { cookie: pat } })).text(), /Choose a plan/);
+
+  // Stripe's signed webhook makes Pat a Pro member: in, with Pro's limit.
+  r = await fetch(`${url}/stripe/webhook`, { method: 'POST', body: event, headers: { 'stripe-signature': signed(event) } });
+  assert.equal(r.status, 200);
+  const home = await (await fetch(url, { headers: { cookie: pat } })).text();
+  assert.match(home, /Plan: <b>Pro<\/b> · up to 15 apps/);
+
+  // Cancelled: out again at once.
+  subs.set('sub_1', { ...subs.get('sub_1'), status: 'canceled' });
+  const ended = JSON.stringify({ type: 'customer.subscription.deleted', data: { object: { id: 'sub_1' } } });
+  r = await fetch(`${url}/stripe/webhook`, { method: 'POST', body: ended, headers: { 'stripe-signature': signed(ended) } });
+  assert.equal(r.status, 200);
+  assert.match(await (await fetch(url, { headers: { cookie: pat } })).text(), /Choose a plan/);
+
+  // Invited people are unaffected.
+  assert.match(await (await fetch(url, { headers: { cookie: session('rob@gmail.com') } })).text(), /Hi Pat/);
+  srv.close();
+});
+
+test('without paid plans, someone removed from the invite list is out at once', async () => {
+  const { createApp } = await import('../src/server.js');
+  const os = (await import('node:os')).default;
+  const fs = (await import('node:fs/promises')).default;
+  const path = (await import('node:path')).default;
+  const { sign } = await import('../src/session.js');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'af-rm-'));
+  const cfg = loadConfig({ ...base, DATA_DIR: dir, ALLOWED_EMAILS: 'rob@gmail.com' });
+  const srv = createApp(cfg, { log: { info() {}, error() {} } });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  const cookie = `af_session=${encodeURIComponent(sign(cfg.sessionSecret, { email: 'gone@gmail.com', name: 'Gone', sid: 's' }, 3600))}`;
+  assert.match(await (await fetch(url, { headers: { cookie } })).text(), /Sign in with Google/);
+  srv.close();
+});

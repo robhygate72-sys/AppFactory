@@ -33,6 +33,12 @@ export function loadConfig(env = process.env) {
     // Lets owners make an app open to anyone on the web, with no sign-in. Off by default,
     // so the eWATER instance keeps every app behind sign-in.
     publicApps: env.PUBLIC_APPS === 'true',
+    // Paid plans (src/billing.js): off unless both are set.
+    stripeSecretKey: env.STRIPE_SECRET_KEY || '',
+    stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET || '',
+    plans: env.PLANS || '', // "starter=price_123:3, pro=price_456:15" (plan=Stripe price:app limit)
+    // The address that shows the sales home page (e.g. appfactory.build). Empty: none.
+    marketingHost: (env.MARKETING_HOST || '').toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''),
     reservedNames: new Set(['www', 'api', 'app', 'apps', 'admin', 'coolify', 'factory', 'mail', 'smtp', 'ftp', 'dashboard', 'auth', 'login', 'status', ...list(env.RESERVED_NAMES)]),
 
     // GitHub
@@ -99,6 +105,15 @@ export function missingSettings(cfg) {
 // May this email address sign in? Listed addresses from any domain, or any address in an
 // allowed Google Workspace domain. Used by the website, the gate and the connector alike.
 export function emailAllowed(cfg, email) {
+  const e = String(email || '').trim().toLowerCase();
+  const at = e.split('@');
+  if (at.length !== 2 || !at[0] || !at[1]) return false;
+  return emailInvited(cfg, e) || !!cfg.isMember?.(e);
+}
+
+// Let in by the settings (an invited address or an allowed Workspace domain), as
+// opposed to a paid plan.
+export function emailInvited(cfg, email) {
   const e = String(email || '').trim().toLowerCase();
   const at = e.split('@');
   if (at.length !== 2 || !at[0] || !at[1]) return false;

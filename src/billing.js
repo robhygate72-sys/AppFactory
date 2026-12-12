@@ -1,0 +1,200 @@
+// Paid plans through Stripe. Off unless STRIPE_SECRET_KEY and PLANS are set.
+//
+// How someone gets in:
+//  1. They sign in with Google. Without a plan (and not on the invite list) they can
+//     only see the plans and pay.
+//  2. Choosing a plan opens Stripe Checkout with their Google email fixed, so the
+//     subscription can only ever belong to the account that signed in.
+//  3. Stripe's webhook (or the return from Checkout, whichever comes first) records the
+//     plan on their record. From then on the website, the gate and the connector let
+//     them in, with that plan's app limit. A cancelled or unpaid subscription takes the
+//     plan away again.
+// Webhooks are trusted only with a valid Stripe-Signature (HMAC-SHA256 with
+// STRIPE_WEBHOOK_SECRET, at most 5 minutes old).
+import crypto from 'node:crypto';
+
+// "starter=price_123:3, pro=price_456:15" -> [{ id, priceId, maxApps }]
+export function parsePlans(text) {
+  const plans = [];
+  for (const part of String(text || '').split(',').map((s) => s.trim()).filter(Boolean)) {
+    const m = /^([a-z0-9-]{1,30})=(price_[A-Za-z0-9]+):(\d{1,4})$/i.exec(part);
+    if (m) plans.push({ id: m[1].toLowerCase(), priceId: m[2], maxApps: Number(m[3]) });
+  }
+  return plans;
+}
+
+// Statuses that keep a plan: paid up, on trial, or a payment being retried.
+const LIVE = new Set(['active', 'trialing', 'past_due']);
+
+export function verifyStripeSignature(secret, payload, header, now = Date.now(), toleranceSec = 300) {
+  if (!secret || !header) return false;
+  const parts = Object.fromEntries(String(header).split(',').map((kv) => kv.split('=').map((s) => s.trim())).filter((x) => x.length === 2 && !x[0].startsWith('v1')));
+  const sigs = String(header).split(',').map((s) => s.trim()).filter((s) => s.startsWith('v1=')).map((s) => s.slice(3));
+  const t = Number(parts.t);
+  if (!t || Math.abs(now / 1000 - t) > toleranceSec || !sigs.length) return false;
+  const expected = crypto.createHmac('sha256', secret).update(`${t}.${payload}`).digest('hex');
+  return sigs.some((s) => s.length === expected.length && crypto.timingSafeEqual(Buffer.from(s), Buffer.from(expected)));
+}
+
+export function createBilling({ cfg, registry, fetchImpl = fetch, log = console, now = () => Date.now() }) {
+  const plans = parsePlans(cfg.plans);
+  const enabled = () => !!cfg.stripeSecretKey && plans.length > 0;
+  const planFor = (id) => plans.find((p) => p.id === id) || null;
+  const planForPrice = (priceId) => plans.find((p) => p.priceId === priceId) || null;
+  const norm = (e) => String(e || '').trim().toLowerCase();
+
+  // Who has a live plan, kept in memory so the sign-in checks stay synchronous. Refreshed
+  // from the shared record every 30 seconds and after every change made here.
+  let members = new Map(); // email -> plan id
+  let loadedAt = 0;
+  async function refresh() {
+    const next = new Map();
+    for (const [email, person] of Object.entries(await registry.allUsers())) {
+      const sub = person?.subscription;
+      if (sub && LIVE.has(sub.status) && planFor(sub.plan)) next.set(norm(email), sub.plan);
+    }
+    members = next;
+    loadedAt = now();
+  }
+  const fresh = () => (now() - loadedAt > 30000 ? refresh().catch((e) => log.error?.(`[billing] ${e.message}`)) : null);
+
+  async function stripe(method, path, form) {
+    const res = await fetchImpl(`https://api.stripe.com/v1${path}`, {
+      method,
+      headers: { authorization: `Bearer ${cfg.stripeSecretKey}`, ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) },
+      body: form ? new URLSearchParams(form).toString() : undefined,
+      signal: AbortSignal.timeout(15000),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`Stripe: ${json?.error?.message || res.status}`);
+    return json;
+  }
+
+  // Records a subscription against the email it was bought for.
+  async function record(email, sub) {
+    email = norm(email);
+    if (!email || !sub?.id) return null;
+    const priceId = sub.items?.data?.[0]?.price?.id;
+    const plan = planForPrice(priceId);
+    const person = (await registry.getUser(email)) || {};
+    // A newer event about an older subscription never overwrites the current one.
+    if (person.subscription?.id && person.subscription.id !== sub.id && LIVE.has(person.subscription.status) && !LIVE.has(sub.status)) return person.subscription;
+    const entry = {
+      id: sub.id,
+      customer: typeof sub.customer === 'string' ? sub.customer : sub.customer?.id,
+      status: sub.status,
+      plan: plan?.id || null,
+      priceId: priceId || null,
+      periodEnd: sub.current_period_end || sub.items?.data?.[0]?.current_period_end || null,
+      at: new Date(now()).toISOString(),
+    };
+    await registry.putUser(email, { ...person, subscription: entry });
+    await refresh();
+    log.info?.(`[billing] ${email}: ${entry.plan || 'unknown plan'} is ${entry.status}`);
+    return entry;
+  }
+
+  // Prices to show on the home page, from Stripe (so the page never states a price
+  // Stripe wouldn't charge). Cached for 10 minutes.
+  let priceCache = { at: 0, list: [] };
+  async function publicPlans() {
+    if (!enabled()) return [];
+    if (now() - priceCache.at < 600000 && priceCache.list.length) return priceCache.list;
+    const list = [];
+    for (const p of plans) {
+      try {
+        const price = await stripe('GET', `/prices/${encodeURIComponent(p.priceId)}?expand[]=product`);
+        list.push({
+          id: p.id,
+          maxApps: p.maxApps,
+          name: price.product?.name || price.nickname || p.id,
+          description: price.product?.description || '',
+          amount: price.unit_amount,
+          currency: String(price.currency || '').toUpperCase(),
+          interval: price.recurring?.interval || null,
+        });
+      } catch (e) {
+        log.error?.(`[billing] price ${p.priceId}: ${e.message}`);
+        list.push({ id: p.id, maxApps: p.maxApps, name: p.id, description: '', amount: null, currency: '', interval: null });
+      }
+    }
+    priceCache = { at: now(), list };
+    return list;
+  }
+
+  return {
+    enabled,
+    plans: () => plans,
+    publicPlans,
+    refresh,
+    // Synchronous: is this email on a live plan? (Used by every sign-in check.)
+    isMember(email) {
+      fresh();
+      return members.has(norm(email));
+    },
+    planOf(email) {
+      fresh();
+      return planFor(members.get(norm(email)));
+    },
+
+    // Stripe Checkout for this signed-in person and plan. Returns the page to send them to.
+    async checkoutUrl(user, planId) {
+      const plan = planFor(planId);
+      if (!plan) throw Object.assign(new Error('Choose one of the plans.'), { status: 400 });
+      const person = (await registry.getUser(user.email)) || {};
+      const form = {
+        mode: 'subscription',
+        'line_items[0][price]': plan.priceId,
+        'line_items[0][quantity]': '1',
+        client_reference_id: user.email,
+        'metadata[email]': user.email,
+        'subscription_data[metadata][email]': user.email,
+        allow_promotion_codes: 'true',
+        success_url: `${cfg.publicUrl}/billing/success?session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${cfg.publicUrl}/`,
+      };
+      if (person.subscription?.customer) form.customer = person.subscription.customer;
+      else form.customer_email = user.email;
+      const session = await stripe('POST', '/checkout/sessions', form);
+      return session.url;
+    },
+
+    // Back from Checkout: confirm with Stripe, rather than trusting the address bar.
+    async confirm(user, sessionId) {
+      if (!/^cs_[A-Za-z0-9_]+$/.test(String(sessionId || ''))) return null;
+      const s = await stripe('GET', `/checkout/sessions/${encodeURIComponent(sessionId)}?expand[]=subscription`);
+      if (norm(s.client_reference_id) !== norm(user.email) || s.status !== 'complete' || !s.subscription) return null;
+      return record(user.email, s.subscription);
+    },
+
+    // Stripe's own page for changing plan, updating a card or cancelling.
+    async portalUrl(user) {
+      const customer = (await registry.getUser(user.email))?.subscription?.customer;
+      if (!customer) return null;
+      const s = await stripe('POST', '/billing_portal/sessions', { customer, return_url: `${cfg.publicUrl}/` });
+      return s.url;
+    },
+
+    // POST /stripe/webhook. Returns the HTTP status to answer with.
+    async webhook(rawBody, signature) {
+      if (!verifyStripeSignature(cfg.stripeWebhookSecret, rawBody, signature, now())) return 400;
+      let event;
+      try { event = JSON.parse(rawBody); } catch { return 400; }
+      const obj = event?.data?.object || {};
+      try {
+        if (event.type === 'checkout.session.completed' && obj.mode === 'subscription' && obj.subscription) {
+          const sub = await stripe('GET', `/subscriptions/${encodeURIComponent(obj.subscription)}`);
+          await record(obj.client_reference_id || obj.metadata?.email, sub);
+        } else if (event.type?.startsWith('customer.subscription.')) {
+          // Re-read it from Stripe, so an old event delivered late can't undo a newer change.
+          const sub = await stripe('GET', `/subscriptions/${encodeURIComponent(obj.id)}`);
+          await record(sub.metadata?.email, sub);
+        }
+      } catch (e) {
+        log.error?.(`[billing] webhook ${event.type}: ${e.message}`);
+        return 500; // Stripe retries
+      }
+      return 200;
+    },
+  };
+}

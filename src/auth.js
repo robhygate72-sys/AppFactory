@@ -53,7 +53,12 @@ export function createGoogleAuth(cfg) {
     const hd = String(payload.hd || '').toLowerCase();
     const listed = cfg.allowedEmails.includes(email);
     const inDomain = !!hd && cfg.allowedDomains.includes(hd) && email.endsWith(`@${hd}`);
-    if (!listed && !inDomain) {
+    // With paid plans on, anyone Google has verified may sign in: without a plan they
+    // can only see the plans and pay (src/server.js keeps them there).
+    if (!listed && !inDomain && !cfg.isMember?.(email) && cfg.allowGuests) {
+      return { email, name: payload.name || email, picture: payload.picture || '' };
+    }
+    if (!listed && !inDomain && !cfg.isMember?.(email)) {
       const err = new Error(cfg.allowedEmails.length
         ? `${email} hasn't been invited to App Factory. Ask an admin to add it.`
         : `Only ${whoMaySignIn(cfg)} Google accounts can use App Factory.`);

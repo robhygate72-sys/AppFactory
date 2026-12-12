@@ -404,7 +404,7 @@ export function connectPage({ user, cfg, request, q }) {
   });
 }
 
-export function homePage({ user, cfg, apps, live, error, notice, form = {}, missing = [], profile = {}, waiting = [], perms, reviews = {}, storageReady = false, connector = null }) {
+export function homePage({ user, cfg, apps, live, error, notice, form = {}, missing = [], profile = {}, waiting = [], perms, reviews = {}, storageReady = false, connector = null, plan = null }) {
   const busy = apps.some((a) => ['queued', 'provisioning', 'building', 'checking'].includes(a.status));
   const mine = apps.filter((a) => a.createdBy === user.email);
   const editing = apps.filter((a) => a.createdBy !== user.email && (a.editors || []).some((e) => e.email === user.email));
@@ -417,6 +417,7 @@ export function homePage({ user, cfg, apps, live, error, notice, form = {}, miss
     body: `<h1>Hi ${esc(user.name.split(' ')[0])}</h1>
 <p class="lead">Name your app and App Factory gives it a web address, a GitHub repo, and automatic deploys. Then you build it with Claude.</p>
 ${notice ? `<div class="note" style="margin-bottom:14px">${esc(notice)}</div>` : ''}
+${plan ? `<form method="post" action="/billing/portal" class="meta" style="margin:-8px 0 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><input type="hidden" name="csrf" value="${esc(user.csrf)}">Plan: <b>${esc(plan.id ? plan.id.charAt(0).toUpperCase() + plan.id.slice(1) : 'none')}</b>${plan.max !== null ? ` · up to ${esc(plan.max)} app${plan.max === 1 ? '' : 's'}` : ''}${plan.status === 'past_due' ? ' · <span style="color:var(--bad)">payment failed, update your card</span>' : ''} <button class="ghost small">Manage billing</button></form>` : ''}
 ${githubBox({ user, cfg, profile, waiting })}
 ${connectorBox({ user, connector })}
 ${missing.length ? `<div class="err">App Factory isn't fully set up yet. Missing settings: ${missing.map(esc).join(', ')}.</div>` : ''}
@@ -597,4 +598,139 @@ ${row('Admins', cfg.adminEmails.map(esc).join(', ') || '<span class="meta">none 
 
 export function errorPage({ user, title, message, status = 400 }) {
   return { status, html: layout({ title, user, body: `<div class="card"><h1>${esc(title)}</h1><p>${esc(message)}</p><a class="btn ghost" href="/">Back</a></div>` }) };
+}
+
+// ---- Paid plans and the sales home page ----
+
+const money = (p) => {
+  if (p.amount == null || !p.currency) return '';
+  try {
+    return new Intl.NumberFormat('en-GB', { style: 'currency', currency: p.currency, minimumFractionDigits: p.amount % 100 ? 2 : 0 }).format(p.amount / 100);
+  } catch {
+    return `${(p.amount / 100).toFixed(2)} ${p.currency}`;
+  }
+};
+const per = (p) => (p.interval ? ` / ${p.interval}` : '');
+const planName = (p) => (p.name || p.id).replace(/^./, (c) => c.toUpperCase());
+
+function planCards(plans, { action, chosen, cta = 'Choose' }) {
+  return plans.map((p, i) => {
+    const featured = chosen ? p.id === chosen : plans.length > 1 && i === plans.length - 1;
+    return `<div class="plan${featured ? ' featured' : ''}">
+<h3>${esc(planName(p))}</h3>
+${p.description ? `<p class="plan-desc">${esc(p.description)}</p>` : ''}
+<div class="price">${money(p) ? `${esc(money(p))}<small>${esc(per(p))}</small>` : '<small>Price shown at checkout</small>'}</div>
+<ul><li>Up to <b>${esc(p.maxApps)}</b> app${p.maxApps === 1 ? '' : 's'}</li><li>Own web address with HTTPS</li><li>Sign-in built in, or public</li><li>Private code repo for each app</li><li>Build from Claude chat or Claude Code</li></ul>
+<a class="btn${featured ? '' : ' ghost'}" href="${esc(action(p))}">${esc(cta)} ${esc(planName(p))}</a></div>`;
+  }).join('');
+}
+
+const planCss = `.plans{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin:18px 0}
+.plan{background:#fff;border:1px solid #dde5ea;border-radius:16px;padding:24px;display:flex;flex-direction:column;gap:10px}
+.plan.featured{border:2px solid #FFB020;box-shadow:0 8px 30px rgba(14,26,43,.10)}
+.plan h3{margin:0;font-size:20px}.plan-desc{margin:0;color:#4A5A6E;font-size:14px}
+.price{font-size:34px;font-weight:800;color:#0E1A2B}.price small{font-size:15px;font-weight:500;color:#4A5A6E}
+.plan ul{margin:4px 0 8px;padding-left:18px;color:#24364A;font-size:14.5px;line-height:1.8}.plan .btn{text-align:center;margin-top:auto}`;
+
+// Signed in with Google, but not on a plan yet.
+export function plansPage({ user, cfg, plans, chosen, error }) {
+  return layout({
+    title: 'Choose a plan',
+    user,
+    body: `<style>${planCss}</style><h1>Choose a plan, ${esc(user.name.split(' ')[0])}</h1>
+<p class="lead">You're signed in as <b>${esc(user.email)}</b>. Pick a plan to start making apps. Payment is handled by Stripe, and you can change or cancel at any time.</p>
+${error ? `<div class="err">${esc(error)}</div>` : ''}
+${plans.length ? `<div class="plans">${planCards(plans, { action: (p) => `/billing/start?plan=${encodeURIComponent(p.id)}`, chosen })}</div>` : '<div class="card">Plans are being set up. Please check back soon.</div>'}
+<p class="meta">Wrong account? <form method="post" action="/auth/logout" style="display:inline"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><button class="ghost small">Sign out</button></form></p>`,
+  });
+}
+
+// The sales home page (MARKETING_HOST). Every price on it comes from Stripe.
+export function landingPage({ cfg, plans = [] }) {
+  const f = cfg.publicUrl;
+  const name = esc(cfg.orgName || 'App Factory');
+  const icon = cfg.siteIcon ? '/icon.svg' : '';
+  const db = !!cfg.databaseAdminUrl;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${name}: describe an app, Claude builds it, it's live</title>
+<meta name="description" content="Turn a sentence into a live web app with its own address, sign-in, code repo and automatic deploys. You describe it; Claude builds it.">
+${icon ? `<link rel="icon" href="${icon}" type="image/svg+xml"><link rel="alternate icon" href="/favicon.ico">` : ''}
+<style>
+:root{--navy:#0E1A2B;--navy2:#16263D;--amber:#FFB020;--amber-ink:#8A5A00;--ink:#0E1A2B;--muted:#4A5A6E;--line:#DDE5EA;--bg:#F3F5F8}
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+a{color:inherit}.wrap{max-width:1120px;margin:0 auto;padding:0 20px}
+.btn{display:inline-block;background:var(--amber);color:var(--navy);font-weight:700;border-radius:12px;padding:14px 22px;text-decoration:none;border:2px solid var(--amber)}
+.btn.ghost{background:transparent;color:inherit;border-color:currentColor}.btn:hover{filter:brightness(1.05)}
+nav{display:flex;align-items:center;gap:12px;padding:18px 0}nav .brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:19px;text-decoration:none}
+nav .brand img{width:34px;height:34px;border-radius:9px;box-shadow:0 0 0 1px rgba(255,255,255,.25)}nav .sp{flex:1}nav a.link{color:#C9D6E6;text-decoration:none;font-weight:600}nav .btn{padding:9px 16px}
+.hero{background:radial-gradient(1200px 500px at 80% -10%,#24406B 0,transparent 60%),var(--navy);color:#fff;padding-bottom:72px}
+.hero-grid{display:grid;grid-template-columns:1.1fr .9fr;gap:48px;align-items:center;padding-top:40px}
+h1{font-size:clamp(38px,6vw,64px);line-height:1.04;letter-spacing:-1.5px;margin:0 0 18px}h1 em{font-style:normal;color:var(--amber)}
+.hero p.lead{font-size:20px;color:#C9D6E6;margin:0 0 28px;max-width:560px}.cta{display:flex;gap:12px;flex-wrap:wrap}
+.mock{background:#fff;color:var(--ink);border-radius:18px;padding:22px;box-shadow:0 30px 80px rgba(0,0,0,.35);transform:rotate(1.2deg)}
+.mock .bar{display:flex;gap:6px;margin-bottom:14px}.mock .bar i{width:10px;height:10px;border-radius:50%;background:#DDE5EA}
+.mock label{display:block;font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin:10px 0 4px}
+.mock .field{border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:15px}
+.mock .live{margin-top:16px;display:flex;align-items:center;gap:10px;background:#EAF7EF;border-radius:10px;padding:10px 12px;font-weight:600;color:#14613A}
+.mock .dot{width:10px;height:10px;border-radius:50%;background:#1A7F4B;box-shadow:0 0 0 6px rgba(26,127,75,.15)}
+section{padding:80px 0}h2{font-size:clamp(28px,4vw,40px);letter-spacing:-.8px;margin:0 0 12px}.sub{color:var(--muted);font-size:18px;margin:0 0 36px;max-width:680px}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}.step{background:#fff;border-radius:16px;padding:24px;border:1px solid var(--line)}
+.step b.n{display:inline-grid;place-items:center;width:36px;height:36px;border-radius:10px;background:var(--navy);color:var(--amber);font-size:18px;margin-bottom:12px}
+.step h3{margin:0 0 6px;font-size:19px}.step p{margin:0;color:var(--muted)}
+.features{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}.feature{padding:6px 2px}.feature h3{margin:0 0 6px;font-size:17px}.feature p{margin:0;color:var(--muted);font-size:15px}
+.feature svg{width:28px;height:28px;margin-bottom:8px;stroke:var(--amber-ink)}
+.dark{background:var(--navy);color:#fff}.dark .sub{color:#C9D6E6}
+${planCss}.dark .plan{color:var(--ink)}
+details{background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-bottom:10px}summary{font-weight:700;cursor:pointer}details p{margin:8px 0 0;color:var(--muted)}
+footer{padding:36px 0;color:var(--muted);font-size:14px;display:flex;gap:16px;flex-wrap:wrap;align-items:center}
+@media(max-width:860px){.hero-grid,.steps,.features{grid-template-columns:1fr}.mock{transform:none}section{padding:56px 0}}
+</style></head><body>
+<header class="hero"><div class="wrap">
+<nav><a class="brand" href="/">${icon ? `<img src="${icon}" alt="">` : ''}${name}</a><span class="sp"></span><a class="link" href="#plans">Plans</a><a class="btn ghost" href="${esc(f)}/auth/login">Sign in</a></nav>
+<div class="hero-grid"><div>
+<h1>Describe it.<br>Claude builds it.<br><em>It's live.</em></h1>
+<p class="lead">Turn a sentence into a real web app with its own address, sign-in, code repo and automatic deploys. You talk to Claude; ${name} handles the rest.</p>
+<div class="cta"><a class="btn" href="${esc(f)}/auth/login">Get started</a><a class="btn ghost" href="#how">How it works</a></div>
+</div>
+<div class="mock" aria-hidden="true"><div class="bar"><i></i><i></i><i></i></div>
+<label>App name</label><div class="field">tap_placement</div>
+<label>What should it do?</label><div class="field">A map where field staff propose new tap sites and managers approve them.</div>
+<div class="live"><span class="dot"></span>Live at tap-placement.${esc(cfg.appsDomain || 'appfactory.build')}</div></div>
+</div></div></header>
+
+<section id="how"><div class="wrap">
+<h2>From idea to live app in three steps</h2><p class="sub">No servers to set up, no deploy scripts, no login pages to write.</p>
+<div class="steps">
+<div class="step"><b class="n">1</b><h3>Name your app</h3><p>Pick a name and say in a sentence what it's for. It gets its own web address and a private code repo straight away.</p></div>
+<div class="step"><b class="n">2</b><h3>Tell Claude what you want</h3><p>Open it in Claude, from a chat or in Claude Code, and describe the first screen. Claude writes the code.</p></div>
+<div class="step"><b class="n">3</b><h3>It goes live</h3><p>Every change Claude pushes is built and checked, and goes live about two minutes later. A change that fails its checks never replaces a working one.</p></div>
+</div></div></section>
+
+<section style="background:#fff"><div class="wrap">
+<h2>Everything a real app needs, already done</h2><p class="sub">The parts that usually take weeks are built in, so Claude can spend its time on what your app actually does.</p>
+<div class="features">
+<div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg><h3>Its own web address</h3><p>Every app lives at its own name, with HTTPS set up and renewed for you.</p></div>
+<div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><h3>Sign-in built in</h3><p>Choose who can open each app: only you, people you name, or anyone on the web.</p></div>
+<div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6l-6 6 6 6M16 6l6 6-6 6"/></svg><h3>Your code, in a repo</h3><p>Each app has its own private GitHub repo you're invited to, with its full history.</p></div>
+<div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg><h3>Automatic deploys</h3><p>Push a change and it's live in minutes. Turn on review, and nothing goes live until you approve it.</p></div>
+<div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H8l-4 4z"/></svg><h3>Build from your AI chat</h3><p>Connect Claude once, and it can make an app, change it, watch the build and read the logs for you.</p></div>
+<div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 20h5v-2a3 3 0 0 0-5-2M9 20H2v-2a4 4 0 0 1 8 0v2"/><circle cx="6" cy="8" r="3"/><circle cx="17" cy="9" r="2.5"/></svg><h3>Work with others</h3><p>Add editors to an app, and each works with their own Claude on their own branch.</p></div>
+${db ? '<div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg><h3>A database when you need one</h3><p>Turn on shared storage and your app gets its own database, backed up every night.</p></div>' : ''}
+</div></div></section>
+
+<section class="dark" id="plans"><div class="wrap">
+<h2>Plans</h2><p class="sub">Pick the plan that fits how many apps you want to run. Change or cancel any time.</p>
+${plans.length ? `<div class="plans">${planCards(plans, { action: (p) => `${f}/billing/start?plan=${encodeURIComponent(p.id)}`, cta: 'Start with' })}</div><p class="sub" style="font-size:14px;margin:0">Payments are handled securely by Stripe.</p>` : `<div class="plan" style="max-width:520px"><h3>Plans are on their way</h3><p class="plan-desc">Sign in now and you'll be able to choose one as soon as they open.</p><a class="btn" href="${esc(f)}/auth/login">Sign in</a></div>`}
+</div></section>
+
+<section><div class="wrap" style="max-width:820px">
+<h2>Questions</h2>
+<details><summary>Do I need to know how to code?</summary><p>No. You describe what you want in plain words and Claude writes the code. If you do code, the repo is yours to work in directly.</p></details>
+<details><summary>What do I need besides a plan?</summary><p>A Google account to sign in, a free GitHub account (you connect it once), and Claude to build with.</p></details>
+<details><summary>Who can see my apps?</summary><p>A new app opens for you alone. You can add named people, or make it public for anyone on the web.</p></details>
+<details><summary>Can I cancel?</summary><p>Yes, any time, from Manage billing. When your plan ends you can no longer sign in to your apps.</p></details>
+</div></section>
+
+<div class="wrap"><footer><span>${name}</span><span class="sp" style="flex:1"></span><a href="${esc(f)}/auth/login">Sign in</a><a href="#plans">Plans</a></footer></div>
+</body></html>`;
 }

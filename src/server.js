@@ -1,14 +1,15 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { loadConfig, missingSettings } from './config.js';
+import { loadConfig, missingSettings, emailAllowed, emailInvited } from './config.js';
+import { createBilling } from './billing.js';
 import { sign, unsign, parseCookies, cookie, csrfToken, randomId } from './session.js';
 import { createGoogleAuth } from './auth.js';
 import { createGitHub } from './github.js';
 import { createCoolify } from './coolify.js';
 import { createRegistry } from './registry.js';
 import { createProvisioner, toSlug, validateSlug, isActive } from './provision.js';
-import { loginPage, homePage, adminPage, errorPage, connectPage, guidancePage, setBrand } from './views.js';
+import { loginPage, homePage, adminPage, errorPage, connectPage, guidancePage, setBrand, plansPage, landingPage } from './views.js';
 import { createGate, safePath, parseOpenPaths, parseAccess, canOpen, openToAll } from './gate.js';
 import { createEditors } from './editors.js';
 import { createGithubOAuth } from './github-oauth.js';
@@ -54,6 +55,12 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   const github = deps.github || createGitHub(cfg);
   const coolify = deps.coolify || createCoolify(cfg);
   const registry = deps.registry || createRegistry(cfg.dataDir);
+  // Paid plans: members on a live plan pass every sign-in check (website, gate, connector),
+  // and with plans on anyone Google has verified may sign in to choose one.
+  const billing = deps.billing || createBilling({ cfg, registry, log: deps.log || console, ...(deps.stripeFetch ? { fetchImpl: deps.stripeFetch } : {}) });
+  cfg.isMember = (email) => billing.isMember(email);
+  cfg.allowGuests = billing.enabled();
+  billing.refresh().catch(() => {});
   const google = deps.google || createGoogleAuth(cfg);
   const gate = deps.gate || createGate({ cfg, registry, log: deps.log || console });
   let review;
@@ -68,11 +75,20 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   const secure = cfg.publicUrl.startsWith('https://');
   const secret = cfg.sessionSecret;
 
+  // The signed-in person, re-checked against the invite list and plans on every request,
+  // so someone removed (or whose plan ended) is out at once. With plans on, someone who
+  // isn't let in is a guest: they can see the plans and pay, nothing else.
   function currentUser(req) {
     const s = unsign(secret, parseCookies(req.headers.cookie)[SESSION_COOKIE]);
     if (!s?.email) return null;
-    return { ...s, isAdmin: cfg.adminEmails.includes(s.email), csrf: csrfToken(secret, s.sid) };
+    const isAdmin = cfg.adminEmails.includes(s.email);
+    const allowed = isAdmin || emailAllowed(cfg, s.email);
+    if (!allowed && !billing.enabled()) return null;
+    return { ...s, isAdmin, guest: !allowed, csrf: csrfToken(secret, s.sid) };
   }
+  // How many apps this person may own: no limit for admins, MAX_APPS_PER_USER for invited
+  // people, the plan's limit for paying members.
+  const maxApps = (user) => (user.isAdmin ? null : emailInvited(cfg, user.email) ? cfg.maxAppsPerUser : billing.planOf(user.email)?.maxApps ?? 0);
 
   function send(res, status, html, headers = {}) {
     res.writeHead(status, {
@@ -133,12 +149,14 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       }),
     );
     const connectorInfo = { url: oauth.resource, connections: await oauth.connections(user.email) };
-    send(res, status, homePage({ user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo }));
+    const plan = billing.enabled() && !emailInvited(cfg, user.email) ? { ...(billing.planOf(user.email) || {}), status: profile.subscription?.status || null, max: maxApps(user) } : null;
+    send(res, status, homePage({ user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo, plan }));
   }
 
   // The actions behind the website's buttons, shared with the connector (src/mcp.js).
   // Each returns { error } with a message for the person, or the result.
   const ops = {
+    maxApps,
     create: tryCreate,
     redeploy(app) {
       if (!app.coolifyUuid) return { error: `${app.name} has to finish setting up first.` };
@@ -205,8 +223,9 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     if (requireGithub && !githubUser && !user.isAdmin) return fail('Connect your GitHub account first (the button above), so you and your Claude can work on the app.');
     if (await registry.get(slug)) return fail(`There's already an app called ${slug}. Pick another name.`);
     const all = await registry.all();
-    if (!user.isAdmin && all.filter((a) => a.createdBy === user.email).length >= cfg.maxAppsPerUser) {
-      return fail(`You already have ${cfg.maxAppsPerUser} apps. Ask an admin to remove one you no longer need.`);
+    const limit = maxApps(user);
+    if (limit !== null && all.filter((a) => a.createdBy === user.email).length >= limit) {
+      return fail(limit ? `Your plan allows ${limit} app${limit === 1 ? '' : 's'}, and you have that many. Remove one you no longer need${billing.enabled() ? ', or move to a bigger plan' : ''}.` : 'Choose a plan to start making apps.');
     }
     try {
       if (await github.getRepo(cfg.githubOwner, slug)) return fail(`A GitHub repo called ${slug} already exists. Pick another name.`);
@@ -215,6 +234,9 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     }
 
     const app = provisioner.newApp({ slug, name: String(form.name).trim().slice(0, 60), description, githubUser, user });
+    // With paid plans, customers don't share apps by default: a new app opens for its owner
+    // only, until they choose otherwise.
+    if (billing.enabled() && !emailInvited(cfg, user.email)) app.access = { mode: 'owner', emails: [], by: user.email, at: new Date().toISOString() };
     await registry.put(app);
     provisioner.run(app); // runs in the background; the page refreshes until it's done
     return { app };
@@ -320,6 +342,30 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       }
     }
 
+    // The sales home page, on its own address (MARKETING_HOST, e.g. appfactory.build).
+    // Everything else on that address goes to App Factory itself.
+    const host = String(req.headers.host || '').toLowerCase().replace(/:\d+$/, '');
+    if (cfg.marketingHost && host === cfg.marketingHost && p !== '/icon.svg' && p !== '/favicon.ico') {
+      if (req.method === 'GET' && p === '/') {
+        let plans = [];
+        try { plans = await withTimeout(billing.publicPlans(), 8000); } catch { /* shown as "coming soon" */ }
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'x-frame-options': 'DENY', 'x-content-type-options': 'nosniff', 'cache-control': 'public, max-age=300' });
+        return res.end(landingPage({ cfg, plans }));
+      }
+      res.writeHead(302, { location: `${cfg.publicUrl}${p}${url.search}` });
+      return res.end();
+    }
+
+    // Stripe tells App Factory about payments and cancellations here (signed, no session).
+    if (p === '/stripe/webhook' && req.method === 'POST') {
+      if (!billing.enabled()) { res.writeHead(404); return res.end(); }
+      let raw = '';
+      try { raw = await readBody(req, 512 * 1024); } catch { res.writeHead(413); return res.end(); }
+      const status = await billing.webhook(raw, req.headers['stripe-signature']);
+      res.writeHead(status, { 'content-type': 'text/plain' });
+      return res.end(status === 200 ? 'ok' : 'refused');
+    }
+
     // --- sign-in ---
     // Traefik asks this about every request to every app (the eWATER sign-in gate).
     if (p === '/_gate/verify') return gate.verify(req, res);
@@ -390,6 +436,39 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       // An AI tool sent them here to connect: sign in first, then come back to the question.
       if (req.method === 'GET' && p === '/oauth/authorize') return redirect(res, `/auth/login?next=${encodeURIComponent(url.pathname + url.search)}`);
       if (req.method === 'GET' && p === '/gate/login') return redirect(res, `/auth/login?next=${encodeURIComponent(url.pathname + url.search)}`);
+      if (req.method === 'GET' && p === '/billing/start') return redirect(res, `/auth/login?next=${encodeURIComponent(url.pathname + url.search)}`);
+      return redirect(res, '/');
+    }
+
+    // Paid plans. Choosing one opens Stripe Checkout with this person's email fixed; the
+    // return from Checkout is confirmed with Stripe before anything changes.
+    if (billing.enabled() && req.method === 'GET' && p === '/billing/start') {
+      try {
+        return redirect(res, await billing.checkoutUrl(user, String(url.searchParams.get('plan') || '')));
+      } catch (e) {
+        return send(res, e.status || 502, plansPage({ user, cfg, plans: await billing.publicPlans().catch(() => []), error: e.message }));
+      }
+    }
+    if (billing.enabled() && req.method === 'GET' && p === '/billing/success') {
+      try {
+        const sub = await billing.confirm(user, url.searchParams.get('session_id'));
+        if (!sub) return redirect(res, '/');
+        return redirect(res, '/?welcome=1');
+      } catch (e) {
+        return send(res, 502, plansPage({ user, cfg, plans: [], error: `${e.message}. If you were charged, your plan appears here within a minute.` }));
+      }
+    }
+
+    // A guest (signed in, but not invited and on no plan) can only choose a plan or sign out.
+    if (user.guest) {
+      if (req.method === 'POST' && p === '/auth/logout') {
+        const f = await readForm(req);
+        if (f.csrf !== user.csrf) return redirect(res, '/');
+        return redirect(res, '/', { 'set-cookie': cookie(SESSION_COOKIE, '', { maxAge: 0, secure }) });
+      }
+      if (req.method === 'GET' && p === '/') {
+        return send(res, 200, plansPage({ user, cfg, plans: await billing.publicPlans().catch(() => []), chosen: url.searchParams.get('plan') }));
+      }
       return redirect(res, '/');
     }
 
@@ -412,7 +491,17 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     if (p === '/auth/logout' && req.method === 'POST') {
       return redirect(res, '/', { 'set-cookie': cookie(SESSION_COOKIE, '', { maxAge: 0, secure }) });
     }
+    // Stripe's own page to change plan, update a card or cancel.
+    if (p === '/billing/portal' && req.method === 'POST' && billing.enabled()) {
+      try {
+        const to = await billing.portalUrl(user);
+        return to ? redirect(res, to) : renderHome(res, user, { error: 'You have no plan to manage yet.', status: 400 });
+      } catch (e) {
+        return renderHome(res, user, { error: e.message, status: 502 });
+      }
+    }
     if (p === '/' && req.method === 'GET') {
+      if (url.searchParams.get('welcome')) return renderHome(res, user, { notice: `Welcome to ${cfg.orgName} App Factory. Your plan is active: connect GitHub below, then make your first app.` });
       return renderHome(res, user, { notice: url.searchParams.get('linked') ? `Your GitHub account is connected. GitHub has emailed you an invitation to join ${cfg.githubOwner}, and one for each app you've been added to: accept them to start.` : null });
     }
     if (p === '/apps' && req.method === 'POST') return createAppHandler(req, res, user, form);
