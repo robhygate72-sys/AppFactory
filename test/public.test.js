@@ -252,7 +252,7 @@ test('paid plans: guests see plans only; Stripe signs in members and takes them 
   r = await fetch(`${url}/stripe/webhook`, { method: 'POST', body: event, headers: { 'stripe-signature': signed(event) } });
   assert.equal(r.status, 200);
   const home = await (await fetch(url, { headers: { cookie: pat } })).text();
-  assert.match(home, /Plan: <b>Pro<\/b> · up to 15 apps/);
+  assert.match(home, /<b>Pro<\/b> plan · 0 of 15 apps/);
 
   // Cancelled: out again at once.
   subs.set('sub_1', { ...subs.get('sub_1'), status: 'canceled' });

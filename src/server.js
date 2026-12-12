@@ -166,7 +166,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     );
     const connectorInfo = { url: oauth.resource, connections: await oauth.connections(user.email) };
     const own = billing.enabled() && !emailInvited(cfg, user.email) ? billing.planOf(user.email) : null;
-    const plan = own || profile.subscription?.status ? { ...(own || {}), status: profile.subscription?.status || null, max: maxApps(user) } : null;
+    const plan = !user.isAdmin && !emailInvited(cfg, user.email) && (own || profile.subscription?.status) ? { ...(own || {}), status: profile.subscription?.status || null, max: maxApps(user) } : null;
     // Added to someone's app but no plan: show what a plan gives instead of "Create app".
     const upsell = maxApps(user) === 0 ? { plans: billing.enabled() ? await billing.publicPlans().catch(() => []) : [], site: cfg.marketingHost ? `https://${cfg.marketingHost}` : '' } : null;
     send(res, status, homePage({ upsell, user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo, plan }));
@@ -247,7 +247,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     if (gateReady !== true) return fail(`New apps are paused until the sign-in gate is connected (${gateReady}). Ask an admin.`);
     const bad = validateSlug(slug, cfg);
     if (bad) return fail(bad);
-    if (requireGithub && !githubUser && !user.isAdmin) return fail('Connect your GitHub account first (the button above), so you and your Claude can work on the app.');
+    if (requireGithub && !cfg.githubOptional && !githubUser && !user.isAdmin) return fail('Connect your GitHub account first (the button above), so you and your Claude can work on the app.');
     if (await registry.get(slug)) return fail(`There's already an app called ${slug}. Pick another name.`);
     try {
       if (await github.getRepo(cfg.githubOwner, slug)) return fail(`A GitHub repo called ${slug} already exists. Pick another name.`);
@@ -523,7 +523,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       }
     }
     if (p === '/' && req.method === 'GET') {
-      if (url.searchParams.get('welcome')) return renderHome(res, user, { notice: `Welcome to ${cfg.orgName} App Factory. Your plan is active: connect GitHub below, then make your first app.` });
+      if (url.searchParams.get('welcome')) return renderHome(res, user, { notice: `Welcome to ${cfg.orgName} App Factory. Your plan is active: ${cfg.githubOptional ? 'connect Claude' : 'connect GitHub'} below, then make your first app.` });
       return renderHome(res, user, { notice: url.searchParams.get('linked') ? `Your GitHub account is connected. GitHub has emailed you an invitation to join ${cfg.githubOwner}, and one for each app you've been added to: accept them to start.` : null });
     }
     if (p === '/apps' && req.method === 'POST') return createAppHandler(req, res, user, form);

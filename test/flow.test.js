@@ -507,7 +507,7 @@ test('an eWATER user creates tap_placement end to end', async () => {
   // The list: a row per app that opens for details, a tab for other people's apps, and a search box.
   assert.match(page, /<details class="card app" id="app-tap-placement" data-search="tap_placement tap-placement amina@ewater\.services map of proposed tap sites">/);
   assert.match(page, /class="tab on" data-tab="mine">Your apps <span class="n">1<\/span>/);
-  assert.match(page, /data-tab="others">Others&#39; apps|data-tab="others">Others' apps/);
+  assert.match(page, /data-tab="others"( hidden)?>Others' apps/);
   assert.match(page, /<input type="search" id="q" placeholder="Search apps"/);
   // Not an admin: no Remove button
   assert.doesNotMatch(page, /button class="danger"/);
@@ -555,7 +555,7 @@ test('admin sees setup check and can remove an app', async () => {
   const home = await (await fetch(factoryUrl, { headers: { cookie } })).text();
   const csrf = csrfFrom(home);
   // Removing needs the app's name typed exactly.
-  assert.match(home, /type the app's name exactly: <b>tap_placement<\/b>/);
+  assert.match(home, /Type its name to confirm: <b>tap_placement<\/b>/);
   const remove = (fields) => fetch(`${factoryUrl}/apps/tap-placement/delete`, { method: 'POST', redirect: 'manual', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ csrf, ...fields }) });
   for (const wrong of [{}, { confirm: '' }, { confirm: 'tap-placement' }, { confirm: 'Tap_Placement' }, { confirm: 'tap_placemen' }]) {
     const refused = await remove(wrong);
@@ -821,7 +821,7 @@ test('access: the owner limits an app to themselves or to chosen people', async 
 
   // To start with, everyone at eWATER can open it.
   assert.deepEqual([await open(owner), await open(pat), await open(sam)], [200, 200, 200]);
-  assert.match(await page(owner.cookie), /Who can open it: all eWATER/);
+  assert.match(await page(owner.cookie), /Who can open it<\/span><span class="val">all eWATER/);
 
   // Only the owner or an admin can change it.
   assert.equal((await post(pat.cookie, { csrf: csrfFrom(await page(pat.cookie)), mode: 'owner' })).status, 403);
@@ -840,16 +840,16 @@ test('access: the owner limits an app to themselves or to chosen people', async 
   // Signed-out visitors are still sent to sign-in first.
   assert.equal((await verify(host, '/')).status, 302);
   // The list shows it, and offers "Open app" only to people who can open it.
-  assert.match(await page(owner.cookie), /Who can open it: only me/);
+  assert.match(await page(owner.cookie), /Who can open it<\/span><span class="val">only me/);
   const card = (html) => html.slice(html.indexOf('id="app-meter-reader"')).split('class="card app"')[0];
-  assert.match(card(await page(owner.cookie)), /Limited access[\s\S]*Open app/);
+  assert.match(card(await page(owner.cookie)), /Limited<\/span>[\s\S]*Open app/);
   // People who can't open it don't see it in the list at all, and can't act on it.
   for (const c of [pat.cookie, sam.cookie]) assert.doesNotMatch(await page(c), /meter-reader/);
   const hidden = await fetch(`${factoryUrl}/apps/meter-reader/redeploy`, { method: 'POST', redirect: 'manual', headers: { cookie: pat.cookie, ...form }, body: new URLSearchParams({ csrf: csrfFrom(await page(pat.cookie)) }) });
   assert.equal(hidden.status, 404);
   assert.match(await hidden.text(), /No app by that name/);
   // An admin sees and can open every app, to support it, and the app learns who they are.
-  assert.match(card(await page(admin.cookie)), /Limited access[\s\S]*Open app/);
+  assert.match(card(await page(admin.cookie)), /Limited<\/span>[\s\S]*Open app/);
   assert.equal((await verify(host, '/', { cookie: admin.appCookie })).headers.get('x-auth-email'), 'rob@ewater.services');
   // But while access is limited, only the owner decides what goes live.
   assert.doesNotMatch(card(await page(admin.cookie)), /Turn on review/);
@@ -860,7 +860,7 @@ test('access: the owner limits an app to themselves or to chosen people', async 
     assert.match(await no.text(), /only its owner \(d@ewater\.services\) can decide what goes live/);
   }
   assert.equal((await read()).review, undefined);
-  assert.match(card(await page(admin.cookie)), /Who can open it: only the owner/);
+  assert.match(card(await page(admin.cookie)), /Who can open it<\/span><span class="val">only the owner/);
 
   // Selected people: eWATER addresses only.
   r = await post(owner.cookie, { csrf: csrfO, mode: 'selected', emails: 'pat@ewater.services, someone@gmail.com' });
@@ -875,14 +875,14 @@ test('access: the owner limits an app to themselves or to chosen people', async 
   assert.deepEqual([await open(owner), await open(pat), await open(sam), await open(admin)], [200, 200, 403, 200]);
   r = await verify(host, '/', { cookie: pat.appCookie });
   assert.equal(r.headers.get('x-auth-email'), 'pat@ewater.services');
-  assert.match(await page(owner.cookie), /Who can open it: 1 selected person/);
-  assert.match(card(await page(pat.cookie)), /Limited access[\s\S]*Open app/, 'selected people see it');
+  assert.match(await page(owner.cookie), /Who can open it<\/span><span class="val">1 selected person/);
+  assert.match(card(await page(pat.cookie)), /Limited<\/span>[\s\S]*Open app/, 'selected people see it');
   assert.doesNotMatch(await page(sam.cookie), /meter-reader/);
 
   // An admin can change it too. All eWATER: everyone is back in.
   assert.equal((await post(admin.cookie, { csrf: csrfFrom(await page(admin.cookie)), mode: 'all' })).status, 303);
   assert.deepEqual([await open(owner), await open(pat), await open(sam), await open(admin)], [200, 200, 200, 200]);
-  assert.doesNotMatch(card(await page(pat.cookie)), /Limited access/);
+  assert.doesNotMatch(card(await page(pat.cookie)), /Limited<\/span>/);
   assert.match(card(await page(admin.cookie)), /Turn on review/, 'with access open to all, an admin can manage review again');
   assert.match(await page(sam.cookie), /id="app-meter-reader"/, 'everyone sees it again');
 });
@@ -898,7 +898,7 @@ test('shared storage: the owner gives an app its own database', async () => {
   const csrfO = csrfFrom(await page(owner));
   const starts = () => calls.coolify.filter((c) => c.method === 'POST' && c.url.startsWith('/api/v1/applications/app-meter-reader/start')).length;
 
-  assert.match(await page(owner), /Shared storage: off[\s\S]*Turn on shared storage/);
+  assert.match(await page(owner), /Shared storage<\/span><span class="val">off[\s\S]*Turn on shared storage/);
   assert.equal((await post(other, csrfFrom(await page(other)))).status, 403, 'only the owner or an admin');
 
   // If the database server can't be reached, nothing changes and the owner is told.
@@ -925,7 +925,7 @@ test('shared storage: the owner gives an app its own database', async () => {
   // The password is in the app's setting only.
   assert.doesNotMatch(await fs.readFile(path.join(dataDir, 'apps.json'), 'utf8'), new RegExp(new URL(url1).password));
   const html = await page(owner);
-  assert.match(html, /Shared storage: on/);
+  assert.match(html, /Shared storage<\/span><span class="val">on/);
   assert.doesNotMatch(html, new RegExp(new URL(url1).password));
 
   // Repair: a new password, the same database.
@@ -1155,7 +1155,7 @@ test('review: personal branches, owner approves exactly what goes live, rollback
 
   // Owner turns review on: Coolify pinned to the live commit, no deploy on push, a branch each.
   const live0 = repoGit(repo).get('main').at(-1);
-  assert.match(card(await page(own)), /Review before live: off/);
+  assert.match(card(await page(own)), /Review before live<\/span><span class="val">off/);
   await post(own, `/apps/${repo}/review/on`, { csrf: csrfO });
   assert.equal(pinned.get('app-team-app'), live0);
   assert.equal(autoDeploy.get('app-team-app'), false);
@@ -1559,7 +1559,7 @@ test('through the connector a person can do only what they could do on the websi
   const me = await signIn({ email: 'eve@ewater.services', hd: 'ewater.services' });
   const home = await (await fetch(factoryUrl, { headers: { cookie: me.cookie } })).text();
   assert.match(home, new RegExp(`<code[^>]*>${factoryUrl}/mcp</code>`));
-  assert.match(home, /Connected: <b>Test AI<\/b>/);
+  assert.match(home, /Claude connected[\s\S]*<b>Test AI<\/b>/);
   const off = await fetch(`${factoryUrl}/connector/disconnect`, { method: 'POST', headers: { cookie: me.cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ csrf: csrfFrom(home) }) });
   assert.match(await off.text(), /disconnected/);
   assert.equal((await rpc(E, 'tools/list')).status, 401, 'the token stops working straight away');

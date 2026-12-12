@@ -42,6 +42,9 @@ export function loadConfig(env = process.env) {
     // Owners may add anyone by email (who can then sign in to what's shared with them).
     // On by default where apps can be public; off on a staff-only App Factory.
     inviteAnyone: env.INVITE_ANYONE ? env.INVITE_ANYONE === 'true' : env.PUBLIC_APPS === 'true',
+    // People build from their AI chat through the connector, so a GitHub account is an
+    // extra (for Claude Code). Default: on where apps can be public.
+    githubOptional: env.GITHUB_OPTIONAL ? env.GITHUB_OPTIONAL === 'true' : env.PUBLIC_APPS === 'true',
     resendApiKey: env.RESEND_API_KEY || '',
     emailFrom: env.EMAIL_FROM || '',
     marketingHost: (env.MARKETING_HOST || '').toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''),

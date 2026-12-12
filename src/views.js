@@ -23,7 +23,7 @@ export const esc = (s) =>
 
 const css = `
 :root{--ink:#0f2433;--muted:#5b6b78;--line:#dde5ea;--bg:#f4f8fa;--card:#fff;--brand:#0077b6;--brand-ink:#fff;--ok:#1a7f4b;--warn:#a15c00;--bad:#b42318}
-*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+*{box-sizing:border-box}[hidden]{display:none!important}a{color:var(--brand)}body{margin:0;font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:var(--ink);background:var(--bg)}
 header{background:var(--ink);color:#fff;padding:14px 20px;display:flex;align-items:center;gap:12px}
 header .logo{font-weight:700;letter-spacing:.2px}header .logo span{color:#7cc7ec}header .sp{flex:1}
 header a{color:#cfe6f3;text-decoration:none;font-size:14px}header img{width:28px;height:28px;border-radius:50%}
@@ -39,7 +39,7 @@ button,.btn{display:inline-block;background:var(--brand);color:var(--brand-ink);
 .card.app{padding:0;margin:0 0 8px}.app>summary{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;padding:12px 16px;color:var(--ink);font-size:15px;list-style:none}.app>summary::-webkit-details-marker{display:none}
 .app>summary::before{content:'';flex:0 0 auto;border:solid var(--muted);border-width:0 2px 2px 0;padding:3px;transform:rotate(-45deg);transition:transform .15s;margin-right:4px}.app[open]>summary::before{transform:rotate(45deg)}
 .app>summary .sp{flex:1}.app[open]>summary{border-bottom:1px solid var(--line)}
-.app-body{display:grid;grid-template-columns:1fr auto;gap:8px 16px;padding:14px 16px 16px}.app-body>div{min-width:0}
+.app-body{padding:14px 16px 16px}.app-body>div{min-width:0}
 .apps-bar{display:flex;align-items:flex-end;gap:12px 20px;flex-wrap:wrap;margin:28px 0 12px;border-bottom:1px solid var(--line)}.apps-bar .sp{flex:1}
 .tab{background:none;color:var(--muted);border:0;border-bottom:3px solid transparent;border-radius:0;padding:6px 2px;font-size:18px;font-weight:700;margin-bottom:-1px}.tab.on{color:var(--ink);border-bottom-color:var(--brand)}.tab .n{font-size:13px;font-weight:600;color:var(--muted)}
 .apps-bar input{width:240px;max-width:100%;padding:7px 12px;margin-bottom:6px}.panel-title{margin:16px 0 8px;font-size:14px;color:var(--muted)}.note,.err,.meta,code{overflow-wrap:anywhere}.app h3{margin:0;font-size:17px}.meta{color:var(--muted);font-size:13px}
@@ -54,6 +54,22 @@ table{border-collapse:collapse;width:100%;font-size:14px}td,th{border-bottom:1px
 footer{max-width:920px;margin:0 auto;padding:0 16px 24px;color:var(--muted);font-size:12px}
 .editor{display:flex;justify-content:space-between;gap:10px;align-items:center;border-top:1px solid var(--line);padding:8px 0;font-size:14px}
 .editor-actions{display:flex;gap:10px;align-items:center;white-space:nowrap}button.small{padding:4px 10px;font-size:13px}h4{font-size:14px}
+.hello{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;margin:0 0 16px}.hello h1{margin:0}.hello .sp{flex:1}
+.myplan{display:flex;align-items:center;gap:8px;margin:0;font-size:14px;color:var(--muted)}.myplan b{color:var(--ink)}
+.setup h3,.new h3{margin:0 0 2px;font-size:17px}.steps{margin:10px 0 0;padding:0;list-style:none;counter-reset:s}.steps li{counter-increment:s;display:flex;gap:10px;align-items:baseline;padding:7px 0}
+.steps li::before{content:counter(s);flex:0 0 24px;height:24px;border-radius:50%;background:var(--ink);color:#fff;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.copy{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.copy code{font-size:14px;padding:6px 8px;user-select:all}
+.slim{padding:0}.slim>summary{padding:12px 16px;color:var(--ink);font-size:15px;display:flex;gap:8px;align-items:center;list-style:none}.slim>summary::-webkit-details-marker{display:none}.slim>summary .sp{flex:1}.slim>div{padding:0 16px 16px}.slim{margin-top:0}
+.tick{color:var(--ok);font-weight:700}
+.new{padding:0;margin-top:0}.new>summary{list-style:none;padding:14px 16px;font-size:16px;font-weight:700;color:var(--brand);display:flex;gap:8px;align-items:center}.new>summary::-webkit-details-marker{display:none}.new>summary::before{content:'+';display:inline-flex;width:26px;height:26px;border-radius:50%;background:var(--brand);color:#fff;align-items:center;justify-content:center;font-size:20px;line-height:1}.new[open]>summary{color:var(--ink)}.new form{padding:0 16px 16px}.new label:first-of-type{margin-top:0}
+.app>summary{flex-wrap:nowrap}.app>summary .t{min-width:0;flex:1}.app>summary .t .meta{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center}.acts form{margin:0}
+.sets{border:1px solid var(--line);border-radius:10px;margin-top:14px;overflow:hidden}.sets>details{margin:0;border-top:1px solid var(--line)}.sets>details:first-child{border-top:0}
+.sets>details>summary{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 14px;color:var(--ink);font-size:15px;list-style:none}.sets>details>summary::-webkit-details-marker{display:none}
+.sets .val{color:var(--muted);text-align:right;display:flex;gap:8px;align-items:center}.sets .val::after{content:'';border:solid var(--muted);border-width:0 2px 2px 0;padding:3px;transform:rotate(-45deg);transition:transform .15s}.sets>details[open]>summary .val::after{transform:rotate(45deg)}
+.sets>details[open]>summary{font-weight:600;background:#f7fafc}.sets>details[open]{padding-bottom:14px}.sets>details>:not(summary){margin-left:14px;margin-right:14px}.sets .danger-row>summary{color:var(--bad)}
+.more{margin-top:12px;font-size:13px;color:var(--muted);display:flex;gap:6px 14px;flex-wrap:wrap;align-items:center}.more form{margin:0}.more button{background:none;border:0;padding:0;color:var(--brand);font-size:13px;font-weight:400;text-decoration:underline}
+.offer{display:flex;gap:10px;align-items:center;border-top:1px solid var(--line);padding:10px 0}.offer:first-of-type{border-top:0}.offer .sp{flex:1}
 @media (max-width:600px){.app-body{grid-template-columns:1fr}.app-body>div:last-child{order:-1;text-align:left;display:flex;gap:8px;flex-wrap:wrap;align-items:center}.app-body>div:last-child form{margin-top:0!important}.apps-bar input{width:100%}.editor{flex-direction:column;align-items:flex-start}.editor-actions{gap:14px}}
 `;
 
@@ -150,11 +166,12 @@ export function claudeLink(app, { cfg, branch }) {
   return `https://claude.ai/code?prompt=${enc(claudePrompt(app, { cfg, branch }))}&repositories=${encodeURIComponent(`${cfg.githubOwner}/${app.repo}`).replace(/%2F/g, '/')}`;
 }
 
-const editorStatus = (e) =>
+const editorStatus = (e, cfg) =>
   ({
-    invited: `<span class="pill ok">Can edit</span> <span class="meta">GitHub ${esc(e.githubUser)} was invited; they accept GitHub's email once</span>`,
-    'needs-github': '<span class="pill warn">Waiting</span> <span class="meta">for them to connect GitHub in App Factory</span>',
-    'waiting-for-repo': '<span class="pill warn">Waiting</span> <span class="meta">for the repo to be created</span>',
+    invited: '<span class="pill ok">Can edit</span>',
+    // Where anyone can be added, editors work through their AI chat: no GitHub needed.
+    'needs-github': cfg?.inviteAnyone ? '<span class="pill ok">Can edit</span>' : '<span class="pill warn">Waiting</span> <span class="meta">for them to connect GitHub</span>',
+    'waiting-for-repo': '<span class="pill warn">Waiting</span> <span class="meta">for the repo</span>',
     error: `<span class="pill bad">Problem</span> <span class="meta">${esc(e.error)}</span>`,
   })[e.status] || `<span class="pill">${esc(e.status)}</span>`;
 
@@ -168,19 +185,23 @@ function inviteMail(app, e, cfg) {
 }
 
 function editorsSection(app, { user, cfg }) {
+  const n = (app.editors || []).length;
   const list = (app.editors || [])
-    .map((e) => `<div class="editor"><div><b>${esc(e.email)}</b><br>${editorStatus(e)}</div>
-<div class="editor-actions"><a href="${esc(inviteMail(app, e, cfg))}">Email them</a>
-<form method="post" action="/apps/${esc(app.slug)}/editors/remove" style="margin:0" onsubmit="return confirm('Remove ${esc(e.email)}? They lose access to the code straight away.')"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><input type="hidden" name="email" value="${esc(e.email)}"><button class="danger small">Remove</button></form></div></div>`)
+    .map((e) => `<div class="editor"><div><b>${esc(e.email)}</b> ${editorStatus(e, cfg)}</div>
+<div class="editor-actions">${cfg.resendApiKey ? '' : `<a href="${esc(inviteMail(app, e, cfg))}">Email them</a>`}
+<form method="post" action="/apps/${esc(app.slug)}/editors/remove" style="margin:0" onsubmit="return confirm('Remove ${esc(e.email)}? They lose access straight away.')"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><input type="hidden" name="email" value="${esc(e.email)}"><button class="danger small">Remove</button></form></div></div>`)
     .join('');
-  return `<details${(app.editors || []).length ? ' open' : ''}><summary>Editors (${(app.editors || []).length}) — people who can change this app with their Claude</summary>
-<p class="meta" style="margin:8px 0">Owner: <b>${esc(app.createdBy)}</b>. Editors can change the code and redeploy, but can't add or remove people.${cfg.inviteAnyone ? ' Anyone you add can sign in to work on it (not to make apps of their own) and is emailed how to start.' : ''}</p>
+  return `<details>${sum('Editors', n || 'none')}
+<p class="meta" style="margin-top:10px;margin-bottom:8px">Editors can change this app with their Claude.${cfg.inviteAnyone ? ' We email them how to start.' : ''}</p>
 ${list}
-<form method="post" action="/apps/${esc(app.slug)}/editors/add" class="row" style="margin-top:8px;align-items:center">
+<form method="post" action="/apps/${esc(app.slug)}/editors/add" class="copy" style="margin-top:8px">
 <input type="hidden" name="csrf" value="${esc(user.csrf)}">
-<input name="email" type="email" required placeholder="${cfg.inviteAnyone ? 'name@example.com' : `colleague@${esc(cfg.allowedDomains[0] || 'example.com')}`}" style="flex:3">
-<button style="flex:0 0 auto;min-width:0">Add editor</button></form></details>`;
+<input name="email" type="email" required aria-label="Email address" placeholder="${cfg.inviteAnyone ? 'name@example.com' : `colleague@${esc(cfg.allowedDomains[0] || 'example.com')}`}" style="flex:1;min-width:180px">
+<button>Add</button></form></details>`;
 }
+
+// One settings row inside an app's card: what it is on the left, how it's set on the right.
+const sum = (label, value) => `<summary><span>${label}</span><span class="val">${value}</span></summary>`;
 
 const short = (sha) => esc(String(sha || '').slice(0, 7));
 const when = (iso) => esc(String(iso || '').slice(0, 16).replace('T', ' '));
@@ -190,8 +211,8 @@ function reviewSection(app, { user, cfg, canManage, review, profile }) {
   const csrf = `<input type="hidden" name="csrf" value="${esc(user.csrf)}">`;
   if (!r.enabled) {
     if (!canManage) return '';
-    return `<details><summary>Review before live: off</summary>
-<p class="meta" style="margin:8px 0">Right now every push to <code>main</code> goes live. Turn review on and each person works on their own branch; nothing goes live until you look at it and tap Approve here.</p>
+    return `<details>${sum('Review before live', 'off')}
+<p class="meta" style="margin-top:10px;margin-bottom:8px">Off: every change goes live at once. On: nothing goes live until you approve it here.</p>
 <form method="post" action="/apps/${esc(app.slug)}/review/on">${csrf}<button class="ghost">Turn on review</button></form></details>`;
   }
   const mine = profile?.verified && profile.githubUser ? `edit/${esc(String(profile.githubUser).toLowerCase())}` : '';
@@ -208,8 +229,8 @@ ${c.behind > 0
     ? `<form method="post" action="/apps/${esc(app.slug)}/review/approve" style="margin:0" onsubmit="return confirm('Put ${esc(c.branch)} live? App Factory builds and checks it first, and puts the current version back if it fails.')">${csrf}<input type="hidden" name="branch" value="${esc(c.branch)}"><button class="small">Approve &amp; go live</button></form>`
     : '<span class="meta">Waiting for the owner</span>'}</div></div>`)
     .join('');
-  return `<details open><summary>Review before live: on</summary>
-<p class="meta" style="margin:8px 0">Live version <code>${short(r.liveSha)}</code>, approved by ${esc(r.approvedBy || '')} ${when(r.liveAt)}. Pushes don't go live by themselves, including pushes to <code>main</code>${canManage ? '; you approve each change here' : '; the owner approves each change'}.</p>
+  return `<details open>${sum('Review before live', list.length ? `${list.length} waiting` : 'on')}
+<p class="meta" style="margin-top:10px;margin-bottom:8px">Live version <code>${short(r.liveSha)}</code>, approved by ${esc(r.approvedBy || '')} ${when(r.liveAt)}. Pushes don't go live by themselves, including pushes to <code>main</code>${canManage ? '; you approve each change here' : '; the owner approves each change'}.</p>
 ${mine ? `<div class="note">Your branch is <code>${mine}</code>. In Claude Code, tell Claude: <i>"Work on branch ${mine}. First merge main into it. Only push to this branch."</i></div>` : ''}
 ${r.pending ? `<div class="note" style="margin-top:8px">Going live: <b>${esc(r.pending.branch)}</b> (<code>${short(r.pending.sha)}</code>), approved by ${esc(r.pending.by)}. Building and checking…</div>` : ''}
 <h4 style="margin:12px 0 4px">Waiting for review</h4>
@@ -235,26 +256,26 @@ function accessSection(app, { user, cfg, canManage }) {
   }
   const radio = (value, title, hint, warn) => `<label style="font-weight:400;margin:6px 0"><input type="radio" name="mode" value="${value}"${mode === value ? ' checked' : ''} style="width:auto;margin-right:6px"${warn ? ` onclick="return this.checked&&${mode === value ? 'true' : `confirm('${warn}')`}"` : ''}><b>${title}</b> <small>${hint}</small></label>`;
   const publicRadio = cfg.publicApps
-    ? radio('public', 'Anyone on the web', 'no sign-in at all; the app gets no email for visitors unless they choose to sign in at /_af/login', `Make ${esc(app.slug)} open to anyone on the internet, with no sign-in?`)
+    ? radio('public', 'Anyone on the web', 'no sign-in', `Make ${esc(app.slug)} open to anyone on the internet, with no sign-in?`)
     : '';
-  return `<details${mode === 'all' ? '' : ' open'}><summary>Who can open it: ${esc(label)}</summary>
-<form method="post" action="/apps/${esc(app.slug)}/access" style="margin-top:8px"><input type="hidden" name="csrf" value="${esc(user.csrf)}">
+  return `<details>${sum('Who can open it', esc(label))}
+<form method="post" action="/apps/${esc(app.slug)}/access" style="margin-top:10px"><input type="hidden" name="csrf" value="${esc(user.csrf)}">
 ${radio('owner', mine ? 'Only me' : 'Only the owner', esc(app.createdBy))}
 ${radio('selected', 'Selected people', `${mine ? 'me' : 'the owner'} and the email addresses below`)}
-<textarea name="emails" placeholder="colleague@${esc(cfg.allowedDomains[0] || 'example.com')}, another@${esc(cfg.allowedDomains[0] || 'example.com')}" style="min-height:60px;margin:2px 0 6px">${esc(emails.join(', '))}</textarea>
+<textarea name="emails" aria-label="Email addresses" placeholder="${cfg.inviteAnyone ? 'name@example.com, another@example.com' : `colleague@${esc(cfg.allowedDomains[0] || 'example.com')}, another@${esc(cfg.allowedDomains[0] || 'example.com')}`}" style="min-height:60px;margin:2px 0 6px">${esc(emails.join(', '))}</textarea>
 ${radio('all', cfg.allowedEmails.length ? 'Everyone who signs in' : `All ${esc(BRAND)}`, `anyone who signs in with ${esc(ACCOUNT.replace(/^your /, 'their '))}`)}
 ${publicRadio}
 <button class="small" style="margin-top:8px">Save</button>
-<p class="meta" style="margin:6px 0 0">Changes apply straight away. ${cfg.publicApps ? 'Except for a public app, everyone' : 'Everyone'} still signs in first. Editors can change the code but can only open the app if they are included here. App Factory admins can always open it, to help with problems, but while access is limited only the owner can put changes live.</p></form></details>`;
+<p class="meta" style="margin:6px 0 0">Applies straight away.${cfg.inviteAnyone ? ' People you add are emailed the link.' : ''} Editors can open the app only if they're included here.</p></form></details>`;
 }
 
 // Removing an app: the admin has to type its name, so the wrong one can't go by a slip.
 function removeSection(app, { user }) {
-  return `<details><summary style="color:var(--bad)">Remove this app</summary>
-<p class="meta" style="margin:8px 0">This takes <b>${esc(app.name)}</b> offline, removes it from Coolify and <b>deletes its GitHub repo, with all its code and history, for good</b>. This can't be undone.${app.database ? ' Its database is kept.' : ''} To confirm, type the app's name exactly: <b>${esc(app.name)}</b></p>
-<form method="post" action="/apps/${esc(app.slug)}/delete" class="row" style="align-items:center"><input type="hidden" name="csrf" value="${esc(user.csrf)}">
-<input name="confirm" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Type the app's name to confirm" placeholder="${esc(app.name)}" data-name="${esc(app.name)}" oninput="this.form.querySelector('button').disabled=this.value.trim()!==this.dataset.name" style="flex:3">
-<button class="danger" disabled style="flex:0 0 auto;min-width:0">Remove app</button></form></details>`;
+  return `<details class="danger-row">${sum('Remove app', '')}
+<p class="meta" style="margin-top:10px;margin-bottom:8px">Takes <b>${esc(app.name)}</b> offline and <b>deletes its code for good</b>. This can't be undone.${app.database ? ' Its database is kept.' : ''} Type its name to confirm: <b>${esc(app.name)}</b></p>
+<form method="post" action="/apps/${esc(app.slug)}/delete" class="copy"><input type="hidden" name="csrf" value="${esc(user.csrf)}">
+<input name="confirm" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Type the app's name to confirm" placeholder="${esc(app.name)}" data-name="${esc(app.name)}" oninput="this.form.querySelector('button').disabled=this.value.trim()!==this.dataset.name" style="flex:1;min-width:160px">
+<button class="danger" disabled>Remove</button></form></details>`;
 }
 
 // Shared storage: the app's own database, for data that several people see and edit.
@@ -263,14 +284,14 @@ function storageSection(app, { user, canManage, storageReady }) {
   const csrf = `<input type="hidden" name="csrf" value="${esc(user.csrf)}">`;
   const action = `/apps/${esc(app.slug)}/storage`;
   if (d) {
-    return `<details><summary>Shared storage: on</summary>
-<p class="meta" style="margin:8px 0">This app has its own database, <code>${esc(d.name)}</code>, turned on by ${esc(d.by)} ${when(d.at)}. It keeps its data across deploys, and it is backed up every night with the rest of the database server. The app reads its address from the <code>DATABASE_URL</code> setting; tell Claude: <i>"Keep the data in the Postgres database in DATABASE_URL."</i></p>
+    return `<details>${sum('Shared storage', 'on')}
+<p class="meta" style="margin-top:10px;margin-bottom:8px">This app has its own database (<code>${esc(d.name)}</code>), kept across deploys and backed up nightly. Tell Claude: <i>"Keep the data in the database in DATABASE_URL."</i></p>
 ${canManage ? `<form method="post" action="${action}" onsubmit="return confirm('Give ${esc(app.slug)} a new database password and restart it? The data is kept.')">${csrf}<button class="ghost small">Repair connection</button></form>
-<p class="meta" style="margin:6px 0 0">Use this if the app can't connect. It makes a new password and restarts the app.</p>` : ''}</details>`;
+<p class="meta" style="margin:6px 0 0">Only if the app can't connect: makes a new password and restarts it.</p>` : ''}</details>`;
   }
   if (!canManage) return '';
-  return `<details><summary>Shared storage: off</summary>
-<p class="meta" style="margin:8px 0">Anything the app saves to its own disk is lost on every deploy, and what people change stays in their own browser. Turn this on to give the app its own database, so everyone sees the same data and it is backed up every night.</p>
+  return `<details>${sum('Shared storage', 'off')}
+<p class="meta" style="margin-top:10px;margin-bottom:8px">Gives the app its own database, so everyone sees the same data and it's backed up nightly. Without it, saved data is lost on each deploy.</p>
 ${storageReady
   ? `<form method="post" action="${action}" onsubmit="return confirm('Give ${esc(app.slug)} a database? The app restarts.')">${csrf}<button class="ghost">Turn on shared storage</button></form>`
   : '<p class="meta" style="margin:0">Not available yet: an admin has to connect a database server to App Factory first.</p>'}</details>`;
@@ -285,95 +306,116 @@ function openSection(app, { user, canManage }) {
   const state = !o ? '' : o.closed
     ? `<div class="err">Closed, so these still need ${esc(BRAND)} sign-in: ${listed}<br>${esc(o.closed)}.</div>`
     : `<div class="note">Open to anyone on the internet, with no ${esc(BRAND)} sign-in: ${listed}<br>The app checks each caller's credentials on these paths itself. Opened by ${esc(o.by)} ${when(o.at)}.</div>`;
-  const why = `<p class="meta" style="margin:8px 0">Claude connectors (MCP), webhooks and other machines can\'t do a Google sign-in. An admin can open the paths they call, usually <code>/mcp</code> and <code>/.well-known</code>. Everything else stays behind ${esc(BRAND)} sign-in. On open paths the app gets no <code>X-Auth-Email</code> and must refuse callers without valid credentials; App Factory checks that before it opens them, and on every deploy it runs.</p>`;
+  // Nothing open and nothing this person can do about it: leave the row out.
+  if (!o && !user.isAdmin) return '';
+  const why = `<p class="meta" style="margin-top:10px;margin-bottom:8px">For machines that can\'t sign in (connectors, webhooks), usually <code>/mcp</code> and <code>/.well-known</code>. The app must check callers on these paths itself; App Factory tests that before opening them.</p>`;
   const form = user.isAdmin
     ? `<form method="post" action="${action}" class="row" style="margin-top:8px;align-items:center">${csrf}
 <input name="paths" value="${esc(o ? o.paths.join(', ') : '')}" placeholder="/mcp, /.well-known" autocomplete="off" style="flex:3">
 <button style="flex:0 0 auto;min-width:0"${o ? '' : ` onclick="return confirm('Open these paths of ${esc(app.slug)} to the internet with no ${esc(BRAND)} sign-in?')"`}>${o ? 'Save' : 'Open paths'}</button></form>
-<p class="meta" style="margin:6px 0 0">Separate paths with commas. Leave it empty and save to close them all.</p>`
+<p class="meta" style="margin:6px 0 0">Commas between paths. Save it empty to close them all.</p>`
     : o && canManage
       ? `<form method="post" action="${action}" style="margin-top:8px" onsubmit="return confirm('Close these paths? Connectors that use them stop working until an admin opens them again.')">${csrf}<input type="hidden" name="paths" value=""><button class="ghost small">Close them</button></form>`
       : o ? '' : '<p class="meta" style="margin:0">None are open. Ask an App Factory admin to open the paths your connector uses.</p>';
-  return `<details${o ? ' open' : ''}><summary>Open paths (no sign-in): ${o ? (o.closed ? 'closed' : o.paths.length) : 'none'}</summary>${why}${state}${form}</details>`;
+  return `<details>${sum('Paths open without sign-in', o ? (o.closed ? 'closed' : o.paths.length) : 'none')}${why}${state}${form}</details>`;
 }
 
-function appCard(app, { user, cfg, live, perms, review, profile, storageReady }) {
+// "Build with Claude" from an AI chat: opens Claude with the first message written. Claude
+// works on the app through the App Factory connector, so no GitHub account is needed.
+export function chatLink(app) {
+  const msg = `Use the App Factory connector to work on my app "${app.slug}" (${app.url}). Read its APP.md and CLAUDE.md first, then ask me what I'd like to change.`;
+  return `https://claude.ai/new?q=${encodeURIComponent(msg)}`;
+}
+
+function appCard(app, { user, cfg, live, perms, review, profile, storageReady, connected = false }) {
   const canManage = perms ? perms.canManage(app) : user.isAdmin || app.createdBy === user.email;
   const canEdit = perms ? perms.canEdit(app) : canManage;
-  const repoFull = `${cfg.githubOwner}/${app.repo}`;
-  const myBranch = profile?.verified && profile.githubUser ? `edit/${String(profile.githubUser).toLowerCase()}` : '';
+  const linked = !!(profile?.verified && profile.githubUser);
+  const myBranch = linked ? `edit/${String(profile.githubUser).toLowerCase()}` : '';
   // Putting changes live in a limited app is for its owner only: an admin can open it to
   // help, but doesn't decide what it shows.
   const canPublish = openToAllOf(app) ? canManage : app.createdBy === user.email;
   // One row per app; the row opens to show everything else. Apps being set up start open.
   const busy = ['queued', 'provisioning', 'building', 'checking'].includes(app.status);
   const search = [app.name, app.slug, app.createdBy, app.description].join(' ').toLowerCase();
+  const csrf = `<input type="hidden" name="csrf" value="${esc(user.csrf)}">`;
+  const ready = app.steps.repo && canEdit;
+  const set = ready && app.coolifyUuid;
+  // Build with Claude: from the AI chat once it's connected (or straight to the steps to
+  // connect it); Claude Code stays on offer for people who have connected GitHub.
+  const build = !ready ? ''
+    : cfg.githubOptional
+      ? `<a class="btn" href="${connected ? esc(chatLink(app)) : '#connector'}"${connected ? ' target="_blank" rel="noopener"' : ''}>Build with Claude</a>`
+      : `<a class="btn" href="${esc(claudeLink(app, { cfg, branch: myBranch }))}" target="_blank" rel="noopener">Build with Claude</a>`;
+  const more = [
+    ready && (linked || user.isAdmin) ? `<a href="${esc(app.repoUrl)}" target="_blank" rel="noopener">GitHub repo</a>` : '',
+    ready && cfg.githubOptional && linked ? `<a href="${esc(claudeLink(app, { cfg, branch: myBranch }))}" target="_blank" rel="noopener">Open in Claude Code</a>` : '',
+    canEdit && app.coolifyUuid && ['ready', 'failed'].includes(app.status) ? `<form method="post" action="/apps/${esc(app.slug)}/redeploy">${csrf}<button>Redeploy</button></form>` : '',
+    `<span>Created ${esc(app.createdAt.slice(0, 10))}</span>`,
+  ].filter(Boolean).join('');
+  const rows = [
+    app.coolifyUuid && canManage ? accessSection(app, { user, cfg, canManage }) : '',
+    app.steps.repo && canManage ? editorsSection(app, { user, cfg }) : '',
+    set ? reviewSection(app, { user, cfg, canManage: canPublish, review, profile }) : '',
+    set ? storageSection(app, { user, canManage, storageReady }) : '',
+    set ? openSection(app, { user, canManage }) : '',
+    user.isAdmin ? removeSection(app, { user }) : '',
+  ].join('');
   return `<details class="card app" id="app-${esc(app.slug)}" data-search="${esc(search)}"${busy ? ' open' : ''}>
-<summary><h3>${esc(app.name)}</h3><span class="meta">${esc(app.url.replace('https://', ''))} · by ${esc(app.createdBy)}</span><span class="sp"></span>${accessModeOf(app) === 'all' ? '' : accessModeOf(app) === 'public' ? (PUBLIC_APPS ? '<span class="pill">Public</span>' : '') : '<span class="pill warn">Limited access</span>'}${statusPill(app, live)}</summary>
-<div class="app-body"><div>
-<div class="meta">Created ${esc(app.createdAt.slice(0, 10))}</div>
-${app.description ? `<div style="margin-top:6px">${esc(app.description)}</div>` : ''}
+<summary><div class="t"><h3>${esc(app.name)}</h3><span class="meta">${esc(app.url.replace('https://', ''))}${app.createdBy === user.email ? '' : ` · ${esc(app.createdBy)}`}</span></div>${accessModeOf(app) === 'all' ? '' : accessModeOf(app) === 'public' ? (PUBLIC_APPS ? '<span class="pill">Public</span>' : '') : '<span class="pill warn">Limited</span>'}${statusPill(app, live)}</summary>
+<div class="app-body">
+${app.description ? `<div>${esc(app.description)}</div>` : ''}
 ${app.error ? `<div class="err">${esc(app.error)}</div>` : ''}
 ${progress(app)}
-<div class="links">
+<div class="acts">
 ${app.status === 'ready' && mayOpen(app, user) ? `<a class="btn ghost" href="${esc(app.url)}" target="_blank" rel="noopener">Open app</a>` : ''}
-${app.steps.repo && canEdit ? `<a class="btn ghost" href="${esc(app.repoUrl)}" target="_blank" rel="noopener">GitHub repo</a>
-<a class="btn" href="${esc(claudeLink(app, { cfg, branch: myBranch }))}" target="_blank" rel="noopener">Build with Claude</a>` : ''}
+${build}
+${canEdit && app.status === 'failed' ? `<form method="post" action="/apps/${esc(app.slug)}/retry">${csrf}<button>Retry</button></form>` : ''}
 </div>
 ${app.steps.repo && !canEdit ? `<p class="meta" style="margin-top:8px">To change this app, ask ${esc(app.createdBy)} to add you as an editor.</p>` : ''}
-${app.steps.repo && canEdit ? `<details><summary>How to build it with Claude</summary><ol>
-<li>Accept the GitHub invite to <code>${esc(repoFull)}</code> (once): check your email from GitHub, or open <a href="https://github.com/notifications" target="_blank" rel="noopener">github.com/notifications</a>.</li>
-<li>Tap <b>Build with Claude</b> above. It opens Claude Code with the repo <code>${esc(repoFull)}</code> picked and a first message already written, including this app's description. The first time, Claude asks you to connect GitHub there too (the same account); say yes.</li>
-<li>Read the message, change it if you like, and send it. Claude reads <code>APP.md</code> and <code>CLAUDE.md</code> in the repo first.</li>
-${app.review?.enabled
-  ? `<li>Ask Claude to push to your own branch (shown under "Review before live"). The owner then approves it here, and it goes live at <a href="${esc(app.url)}">${esc(app.url)}</a> a couple of minutes later.</li>`
-  : `<li>Ask Claude to push to <code>main</code>. The new version is live at <a href="${esc(app.url)}">${esc(app.url)}</a> about two minutes later.</li>`}
-</ol></details>` : ''}
-${app.steps.repo && canEdit && app.coolifyUuid ? reviewSection(app, { user, cfg, canManage: canPublish, review, profile }) : ''}
-${app.coolifyUuid ? accessSection(app, { user, cfg, canManage }) : ''}
-${app.steps.repo && canEdit && app.coolifyUuid ? storageSection(app, { user, canManage, storageReady }) : ''}
-${app.steps.repo && canEdit && app.coolifyUuid ? openSection(app, { user, canManage }) : ''}
-${app.steps.repo && canManage ? editorsSection(app, { user, cfg }) : ''}
-${user.isAdmin ? removeSection(app, { user }) : ''}
-</div><div style="text-align:right">
-${canEdit && app.status === 'failed' ? `<form method="post" action="/apps/${esc(app.slug)}/retry" style="margin:0 0 8px"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><button>Retry</button></form>` : ''}
-${canEdit && app.coolifyUuid && ['ready', 'failed'].includes(app.status) ? `<form method="post" action="/apps/${esc(app.slug)}/redeploy" style="margin:0 0 8px"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><button class="ghost">Redeploy</button></form>` : ''}
-</div></div></details>`;
+${app.coolifyUuid && !canManage ? accessSection(app, { user, cfg, canManage }) : ''}
+${rows.trim() ? `<div class="sets">${rows}</div>` : ''}
+<div class="more">${more}</div>
+</div></details>`;
 }
 
 function githubBox({ user, cfg, profile = {}, waiting = [] }) {
   const linked = profile.verified ? profile.githubUser : '';
-  const connect = (label) => `<a class="btn" href="/github/connect">${label}</a>
-<div class="preview" style="margin-top:8px">You'll sign in on GitHub to prove the account is yours. No account? GitHub lets you create a free one on that screen: use the email you sign in here with and pick the Free plan.</div>`;
+  if (linked) {
+    const org = profile.org?.login === linked ? profile.org : null;
+    const invite = org?.state === 'pending'
+      ? ` · <a href="https://github.com/orgs/${esc(cfg.githubOwner)}/invitation" target="_blank" rel="noopener"><b>Accept your invitation to ${esc(cfg.githubOwner)}</b></a>`
+      : '';
+    return `<p class="meta" style="margin:0 0 14px">GitHub: <b>${esc(linked)}</b> <span class="pill ok">connected</span>${invite} · <a href="/github/connect">change</a></p>`;
+  }
+  // Where people build from their AI chat, GitHub is an extra for Claude Code users.
+  if (cfg.githubOptional) return '<p class="meta" style="margin:0 0 14px">Prefer Claude Code? <a href="/github/connect">Connect GitHub</a> (optional).</p>';
+  const hint = '<div class="preview" style="margin-top:8px">No GitHub account? You can make a free one on the next screen.</div>';
   if (waiting.length) {
     return `<div class="card" style="border-color:#f0c36d;background:#fffaf0"><b>You've been added as an editor of ${waiting.map((a) => esc(a.name)).join(', ')}.</b>
-<p style="margin:6px 0 10px">Connect your GitHub account to get access. Claude works on code through GitHub; the free plan is all you need.</p>${connect('Connect GitHub')}</div>`;
+<p style="margin:6px 0 10px">Connect GitHub to get access.</p><a class="btn" href="/github/connect">Connect GitHub</a>${hint}</div>`;
   }
-  if (!linked) {
-    return `<div class="card"><b>Step 1: connect your GitHub account</b>
-<p style="margin:6px 0 10px">You need this to make apps and to work on them with Claude. It takes a minute and is free.</p>${connect('Connect GitHub')}</div>`;
-  }
-  const org = profile.org?.login === linked ? profile.org : null;
-  const invite = org?.state === 'pending'
-    ? ` · <a href="https://github.com/orgs/${esc(cfg.githubOwner)}/invitation" target="_blank" rel="noopener"><b>Accept your invitation to ${esc(cfg.githubOwner)}</b></a>`
-    : '';
-  return `<p class="meta" style="margin:-8px 0 16px">GitHub: <b>${esc(linked)}</b> <span class="pill ok">connected</span>${invite} · <a href="/github/connect">use a different account</a></p>`;
+  return `<div class="card"><b>Step 1: connect your GitHub account</b>
+<p style="margin:6px 0 10px">Claude works on your apps through GitHub. It's free and takes a minute.</p><a class="btn" href="/github/connect">Connect GitHub</a>${hint}</div>`;
 }
 
-// The box that tells people how to connect their AI tool to App Factory.
+// How to connect an AI tool to App Factory: three steps until it's done, one line after.
 function connectorBox({ user, connector }) {
   if (!connector) return '';
   const list = connector.connections || [];
-  return `<details class="card" id="connector"><summary style="cursor:pointer"><b>Build from your AI chat</b> <span class="meta">${list.length ? `${list.length} connected` : 'connect Claude or another AI tool'}</span></summary>
-<p style="margin:10px 0 6px">Add App Factory as a connector in your AI tool, and it can make an app, change it, build it and read its logs for you. No GitHub account needed.</p>
-<ol style="margin:0 0 10px 18px;padding:0">
-<li>In your AI tool, open its connector settings and choose to add a custom connector. In Claude: Settings → Connectors → Add custom connector.</li>
-<li>Paste this address: <code style="user-select:all">${esc(connector.url)}</code></li>
-<li>Sign in with ${esc(ACCOUNT)} when asked, and tap Allow.</li>
-</ol>
-<p class="meta" style="margin:0 0 8px">The AI can do what you can do here, as you, including merging and publishing changes that are waiting for review on your apps. Opening paths without sign-in and removing apps stay on this page. A connection lasts 30 days, then asks you to sign in again.</p>
-${list.length ? `<div style="margin-top:8px">${list.map((c) => `<div class="meta">Connected: <b>${esc(c.client)}</b> since ${esc(String(c.since).slice(0, 10))}</div>`).join('')}
-<form method="post" action="/connector/disconnect" style="margin-top:8px"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><button class="ghost">Disconnect all AI tools</button></form></div>` : ''}
+  const address = `<span class="copy"><code id="mcp-url">${esc(connector.url)}</code><button type="button" class="ghost small" onclick="navigator.clipboard&&navigator.clipboard.writeText(document.getElementById('mcp-url').textContent).then(()=>{this.textContent='Copied'})">Copy</button></span>`;
+  if (!list.length) {
+    return `<div class="card setup" id="connector"><h3>Connect Claude</h3><span class="meta">Once, about a minute. Then Claude can make and change your apps.</span>
+<ol class="steps">
+<li><span>In Claude, open <b>Settings → Connectors → Add custom connector</b>.</span></li>
+<li><span>Paste this address: ${address}</span></li>
+<li><span>Sign in with Google and tap <b>Allow</b>.</span></li>
+</ol></div>`;
+  }
+  return `<details class="card slim" id="connector"><summary><span class="tick">✓</span> Claude connected<span class="sp"></span><span class="meta">Manage</span></summary><div>
+${list.map((c) => `<div class="meta"><b>${esc(c.client)}</b> since ${esc(String(c.since).slice(0, 10))}</div>`).join('')}
+<p class="meta" style="margin:8px 0">Claude acts as you here. To connect another AI tool, add this address as a connector: ${address}</p>
+<form method="post" action="/connector/disconnect"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><button class="ghost small">Disconnect all</button></form></div>
 </details>`;
 }
 
@@ -409,45 +451,47 @@ export function homePage({ user, cfg, apps, live, error, notice, form = {}, miss
   const mine = apps.filter((a) => a.createdBy === user.email);
   const editing = apps.filter((a) => a.createdBy !== user.email && (a.editors || []).some((e) => e.email === user.email));
   const others = apps.filter((a) => a.createdBy !== user.email && !editing.includes(a));
-  const card = (a) => appCard(a, { user, cfg, live: live[a.slug], perms, review: reviews[a.slug], profile, storageReady });
+  const connected = !!connector?.connections?.length;
+  const card = (a) => appCard(a, { user, cfg, live: live[a.slug], perms, review: reviews[a.slug], profile, storageReady, connected });
+  const mayCreate = cfg.githubOptional || (profile.verified && profile.githubUser) || user.isAdmin;
+  const planName = plan?.id ? plan.id.charAt(0).toUpperCase() + plan.id.slice(1) : '';
   return layout({
     title: 'Apps',
     user,
     refresh: busy ? 5 : 0,
-    body: `<h1>Hi ${esc(user.name.split(' ')[0])}</h1>
-${upsell
-    ? `<p class="lead">${editing.length ? `You can change ${editing.length === 1 ? esc(editing[0].name) : `${editing.length} apps`} with Claude: open <b>Build from your AI chat</b> below to connect it. ` : ''}${others.length ? 'Apps shared with you are under <b>Others\' apps</b>.' : ''}</p>`
-    : '<p class="lead">Name your app and App Factory gives it a web address, a GitHub repo, and automatic deploys. Then you build it with Claude.</p>'}
+    body: `<div class="hello"><h1>Hi ${esc(user.name.split(' ')[0])}</h1><span class="sp"></span>
+${plan ? `<form method="post" action="/billing/portal" class="myplan"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><span>${planName ? `<b>${esc(planName)}</b> plan` : 'No plan'}${plan.max ? ` · ${mine.length} of ${esc(plan.max)} app${plan.max === 1 ? '' : 's'}` : ''}${plan.status === 'past_due' ? ' · <span style="color:var(--bad)">payment failed</span>' : ''}</span><button class="ghost small">Billing</button></form>` : ''}</div>
+${upsell && (editing.length || others.length) ? `<p class="lead">${editing.length ? `You can change ${editing.length === 1 ? esc(editing[0].name) : `${editing.length} apps`} with Claude. ` : ''}${others.length ? 'Apps shared with you are under <b>Shared with you</b>.' : ''}</p>` : ''}
 ${notice ? `<div class="note" style="margin-bottom:14px">${esc(notice)}</div>` : ''}
-${plan ? `<form method="post" action="/billing/portal" class="meta" style="margin:-8px 0 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><input type="hidden" name="csrf" value="${esc(user.csrf)}">Plan: <b>${esc(plan.id ? plan.id.charAt(0).toUpperCase() + plan.id.slice(1) : 'none')}</b>${plan.max !== null ? ` · up to ${esc(plan.max)} app${plan.max === 1 ? '' : 's'}` : ''}${plan.status === 'past_due' ? ' · <span style="color:var(--bad)">payment failed, update your card</span>' : ''} <button class="ghost small">Manage billing</button></form>` : ''}
-${githubBox({ user, cfg, profile, waiting })}
-${connectorBox({ user, connector })}
 ${missing.length ? `<div class="err">App Factory isn't fully set up yet. Missing settings: ${missing.map(esc).join(', ')}.</div>` : ''}
-${upsell ? `${error ? `<div class="err">${esc(error)}</div>` : ''}${upsellCard(upsell, user)}` : `<div class="card"><form method="post" action="/apps" id="f">
+${connected ? '' : connectorBox({ user, connector })}
+${cfg.githubOptional ? '' : githubBox({ user, cfg, profile, waiting })}
+${upsell ? (error ? `<div class="err">${esc(error)}</div>` : '') : `<details class="card new" id="new"${!mine.length || error || form.name ? ' open' : ''}><summary>New app</summary><form method="post" action="/apps" id="f">
 <input type="hidden" name="csrf" value="${esc(user.csrf)}">
 ${error ? `<div class="err">${esc(error)}</div>` : ''}
-<label for="name">App name <small>e.g. tap_placement</small></label>
+<label for="name">Name</label>
 <input id="name" name="name" required maxlength="60" value="${esc(form.name)}" autocomplete="off" placeholder="tap_placement">
-<div class="preview" id="pv">Web address: <b>https://&lt;name&gt;.${esc(cfg.appsDomain)}</b></div>
-<label for="description">What should it do? <small>Claude reads this first</small></label>
+<div class="preview" id="pv"></div>
+<label for="description">What should it do?</label>
 <textarea id="description" name="description" maxlength="2000" placeholder="A map of tap locations where field staff can propose new tap sites…">${esc(form.description)}</textarea>
-<div style="margin-top:14px">${(profile.verified && profile.githubUser) || user.isAdmin ? '<button>Create app</button>' : '<button disabled style="opacity:.5;cursor:not-allowed">Create app</button> <span class="meta">Connect GitHub first</span>'}</div>
-</form></div>`}
+<div style="margin-top:14px">${mayCreate ? '<button>Create app</button>' : '<button disabled style="opacity:.5;cursor:not-allowed">Create app</button> <span class="meta">Connect GitHub first</span>'}</div>
+</form></details>
 <script>
 const n=document.getElementById('name'),pv=document.getElementById('pv');
 const slug=v=>v.trim().toLowerCase().replace(/[\\s_.]+/g,'-').replace(/[^a-z0-9-]/g,'').replace(/-+/g,'-').replace(/^-|-$/g,'');
-const up=()=>{const s=slug(n.value);pv.innerHTML='Web address: <b>https://'+(s||'&lt;name&gt;')+'.${esc(cfg.appsDomain)}</b> · Repo: <b>${esc(cfg.githubOwner)}/'+(s||'&lt;name&gt;')+'</b>'};
+const up=()=>{const s=slug(n.value);pv.innerHTML=s?'It will live at <b>'+s+'.${esc(cfg.appsDomain)}</b>':''};
 n.addEventListener('input',up);up();
-</script>
+</script>`}
 <div class="apps-bar"><button type="button" class="tab on" data-tab="mine">Your apps <span class="n">${mine.length + editing.length}</span></button>
-<button type="button" class="tab" data-tab="others">Others' apps <span class="n">${others.length}</span></button><span class="sp"></span>
-<input type="search" id="q" placeholder="Search apps" aria-label="Search apps" autocomplete="off"></div>
+<button type="button" class="tab" data-tab="others"${others.length ? '' : ' hidden'}>${upsell ? 'Shared with you' : "Others' apps"} <span class="n">${others.length}</span></button><span class="sp"></span>
+<input type="search" id="q" placeholder="Search apps" aria-label="Search apps" autocomplete="off"${apps.length > 5 ? '' : ' hidden'}></div>
 <section data-panel="mine"><h4 class="panel-title" hidden>Your apps</h4>
-${mine.length ? mine.map(card).join('') : '<p class="meta">None yet.</p>'}
+${mine.length ? mine.map(card).join('') : editing.length ? '' : `<p class="meta">${upsell ? 'Nothing yet.' : 'None yet. Make your first one above.'}</p>`}
 ${editing.length ? `<h4 class="panel-title" style="color:var(--ink)">Apps you can edit</h4>${editing.map(card).join('')}` : ''}</section>
-<section data-panel="others"><h4 class="panel-title" hidden>Others' apps</h4>
-${others.length ? others.map(card).join('') : '<p class="meta">Nobody else has made an app yet.</p>'}</section>
+<section data-panel="others"><h4 class="panel-title" hidden>${upsell ? 'Shared with you' : "Others' apps"}</h4>
+${others.map(card).join('')}</section>
 <p class="meta" id="none" hidden>No apps match your search.</p>
+<div style="margin-top:22px">${upsell ? upsellCard(upsell, user) : ''}${connected ? connectorBox({ user, connector }) : ''}${cfg.githubOptional ? githubBox({ user, cfg, profile, waiting }) : ''}</div>
 <script>
 (function(){
 var S=sessionStorage,apps=[].slice.call(document.querySelectorAll('details.app')),tabs=[].slice.call(document.querySelectorAll('.tab')),panels=[].slice.call(document.querySelectorAll('[data-panel]')),q=document.getElementById('q'),none=document.getElementById('none');
@@ -617,9 +661,11 @@ const planName = (p) => (p.name || p.id).replace(/^./, (c) => c.toUpperCase());
 
 // For someone added to others' apps but on no plan: what a plan gives them.
 function upsellCard({ plans = [], site = '' }, user) {
-  return `<style>${planCss}</style><div class="card"><h3 style="margin:0 0 6px">Make apps of your own</h3>
-<p style="margin:0 0 12px">You've been added to apps other people own, so you can sign in, but you can't create apps yet. With a plan, you describe what you need and Claude builds it, with its own web address, sign-in and automatic deploys.</p>
-${plans.length ? `<div class="plans">${planCards(plans, { action: (p) => `/billing/start?plan=${encodeURIComponent(p.id)}` })}</div>` : site ? `<p><a class="btn" href="${esc(site)}">See the plans</a></p>` : '<p class="meta">Ask an admin if you need to make apps of your own.</p>'}
+  return `<div class="card"><h3 style="margin:0 0 4px;font-size:17px">Make apps of your own</h3>
+<p class="meta" style="margin:0 0 8px">Describe what you need and Claude builds it, live at its own web address.</p>
+${plans.length
+    ? plans.map((p) => `<div class="offer"><div><b>${esc(planName(p))}</b><br><span class="meta">${p.maxApps ? `up to ${esc(p.maxApps)} apps` : ''}</span></div><span class="sp"></span><span><b>${esc(money(p))}</b><span class="meta">${esc(per(p))}</span></span><a class="btn small" style="padding:6px 12px;font-size:14px" href="/billing/start?plan=${encodeURIComponent(p.id)}">Choose</a></div>`).join('')
+    : site ? `<a class="btn" href="${esc(site)}">See the plans</a>` : '<p class="meta">Ask an admin if you need to make apps of your own.</p>'}
 </div>`;
 }
 
