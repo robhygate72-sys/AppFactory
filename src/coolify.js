@@ -57,7 +57,7 @@ export function createCoolify(cfg) {
     listServers: () => api('GET', '/servers'),
     listGithubApps: () => api('GET', '/github-apps'),
 
-    async createApp({ name, description, repoFullName }) {
+    async createApp({ name, description, repoFullName, deployNow = true }) {
       const t = await resolveTargets();
       return api('POST', '/applications/private-github-app', {
         project_uuid: t.projectUuid,
@@ -81,7 +81,7 @@ export function createCoolify(cfg) {
         health_check_port: cfg.appPort,
         ...(cfg.appMemoryLimit ? { limits_memory: cfg.appMemoryLimit } : {}),
         tags: ['app-factory'],
-        instant_deploy: true,
+        instant_deploy: deployNow,
       });
     },
 

@@ -495,7 +495,10 @@ test('an eWATER user creates tap_placement end to end', async () => {
   assert.match(gateYml, /address: "http:\/\/[\d.]+:3000\/_gate\/verify"/, 'proxy asks App Factory directly, not via its public address');
   assert.ok(!gateYml.includes(factoryUrl), "not the public address");
   assert.equal(create.body.build_pack, 'dockerfile');
-  assert.equal(create.body.instant_deploy, true);
+  // Created without building, its identity secret set, then built once.
+  assert.equal(create.body.instant_deploy, false);
+  assert.match(appEnvs.get('app-tap-placement')?.AF_IDENTITY_SECRET || '', /^[0-9a-f]{64}$/);
+  assert.match(gateYml, /- X-Auth-Signature/);
 
   const page = await (await fetch(factoryUrl, { headers: { cookie } })).text();
   assert.match(page, /tap-placement\.apps\.ewater\.services/);
@@ -614,10 +617,10 @@ test('a failed build is shown, and Retry rebuilds once the code is fixed', async
 
   buildPlan = ['in_progress', 'finished'];
   const starts = () => calls.coolify.filter((c) => c.method === 'POST' && c.url.startsWith('/api/v1/applications/app-broken-app/start')).length;
-  assert.equal(starts(), 0);
+  const before = starts(); // the first build
   await fetch(`${factoryUrl}/apps/broken-app/retry`, { method: 'POST', redirect: 'manual', headers: { cookie, ...form }, body: new URLSearchParams({ csrf }) });
   assert.ok(await waitFor(async () => (await read())?.status === 'ready'));
-  assert.equal(starts(), 1, 'retry started a new build');
+  assert.equal(starts(), before + 1, 'retry started a new build');
   buildPlan = ['finished'];
 });
 
@@ -1498,7 +1501,7 @@ test('an AI tool can make an app, change its code, watch the build and configure
   assert.equal(appEnvs.get('app-pump-log').MAPS_KEY, 'abc123');
   assert.ok(await ready(T, 'pump-log'));
   const names = await tool(T, 'list_settings', { app: 'pump-log' });
-  assert.deepEqual(names.settings, ['MAPS_KEY']);
+  assert.deepEqual(names.settings, ['AF_IDENTITY_SECRET', 'MAPS_KEY']);
   assert.doesNotMatch(JSON.stringify(names), /abc123|hidden/);
   const store = await tool(T, 'enable_storage', { app: 'pump-log' });
   assert.equal(store.shared_storage, 'on');

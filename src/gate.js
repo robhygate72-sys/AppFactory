@@ -39,6 +39,21 @@ import { noAccessPage } from './views.js';
 import { emailAllowed as allowedIn, accountPhrase } from './config.js';
 
 export const APP_COOKIE = 'af_app';
+
+// Each app's own secret for checking who a visitor is (AF_IDENTITY_SECRET in the app's
+// settings). The gate signs the identity it passes on with it, so an app can tell a
+// request that came through the gate from one another app sent straight to it inside the
+// server with made-up X-Auth-Email headers. Derived, so nothing extra is stored.
+export const appIdentitySecret = (cfg, slug) => crypto.createHmac('sha256', cfg.sessionSecret).update(`app-factory:app-identity:${slug}`).digest('hex');
+
+// X-Auth-Signature = hex HMAC-SHA256(AF_IDENTITY_SECRET, "<host>\n<email>\n<name>\n<time>"),
+// where <name> is X-Auth-Name exactly as sent (URL-encoded) and <time> is X-Auth-Time
+// (Unix seconds). An app accepts the identity only if this matches and the time is recent.
+export function identityHeaders(cfg, app, host, email, nameEncoded, now = Date.now()) {
+  const time = String(Math.floor(now / 1000));
+  const signature = crypto.createHmac('sha256', appIdentitySecret(cfg, app.slug)).update(`${host}\n${email}\n${nameEncoded}\n${time}`).digest('hex');
+  return { 'x-auth-email': email, 'x-auth-name': nameEncoded, 'x-auth-time': time, 'x-auth-signature': signature };
+}
 const APP_COOKIE_HOURS = 12;
 
 // Separate keys per purpose, so a token or cookie made for one use can never be
@@ -213,7 +228,7 @@ export function createGate({ cfg, registry, log = console }) {
     // Open paths: no sign-in, and no identity either. The blank headers replace anything
     // the caller sent, so nobody can claim to be a signed-in person on these paths.
     if (isOpenPath(app, req.headers['x-forwarded-uri'])) {
-      res.writeHead(200, { 'content-type': 'text/plain', 'x-auth-email': '', 'x-auth-name': '' });
+      res.writeHead(200, { 'content-type': 'text/plain', ...identityHeaders(cfg, app, host, '', '') });
       return res.end('open');
     }
 
@@ -226,8 +241,7 @@ export function createGate({ cfg, registry, log = console }) {
     if (isPublicApp(app, cfg)) {
       res.writeHead(200, {
         'content-type': 'text/plain',
-        'x-auth-email': signedIn ? c.email : '',
-        'x-auth-name': signedIn ? encodeURIComponent(c.name || '') : '',
+        ...identityHeaders(cfg, app, host, signedIn ? c.email : '', signedIn ? encodeURIComponent(c.name || '') : ''),
       });
       return res.end('public');
     }
@@ -240,8 +254,7 @@ export function createGate({ cfg, registry, log = console }) {
       }
       res.writeHead(200, {
         'content-type': 'text/plain',
-        'x-auth-email': c.email,
-        'x-auth-name': encodeURIComponent(c.name || ''),
+        ...identityHeaders(cfg, app, host, c.email, encodeURIComponent(c.name || '')),
       });
       return res.end('ok');
     }
@@ -279,6 +292,8 @@ http:
         authResponseHeaders:
           - X-Auth-Email
           - X-Auth-Name
+          - X-Auth-Time
+          - X-Auth-Signature
     af-https:
       redirectScheme:
         scheme: https

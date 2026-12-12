@@ -78,6 +78,13 @@ test('gate: a public app lets everyone in with blank identity; signed-in visitor
   r = await ask(gate, host, '/', { cookie });
   assert.equal(r.status, 200);
   assert.equal(r.headers['x-auth-email'], 'friend@outlook.com');
+  // The identity comes signed with this app's own secret, so another app can't fake it.
+  const { appIdentitySecret } = await import('../src/gate.js');
+  const h = r.headers;
+  const expect = crypto.createHmac('sha256', appIdentitySecret(publicCfg, 'shop')).update(`${host}\n${h['x-auth-email']}\n${h['x-auth-name']}\n${h['x-auth-time']}`).digest('hex');
+  assert.equal(h['x-auth-signature'], expect);
+  assert.notEqual(appIdentitySecret(publicCfg, 'shop'), appIdentitySecret(publicCfg, 'private'));
+  assert.ok(Math.abs(Number(h['x-auth-time']) - Date.now() / 1000) < 5);
 
   // Other apps keep their sign-in.
   r = await ask(gate, `private.${publicCfg.appsDomain}`, '/');

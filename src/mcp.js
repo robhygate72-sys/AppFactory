@@ -22,7 +22,7 @@ const MAX_LOG_CHARS = 20000;
 const CALLS_PER_MINUTE = 120;
 
 const ENV_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
-const ENV_RESERVED = (k) => ['DATABASE_URL', 'PORT', 'HOST', 'HOSTNAME'].includes(k) || /^(COOLIFY_|SOURCE_|NIXPACKS_)/.test(k);
+const ENV_RESERVED = (k) => ['DATABASE_URL', 'PORT', 'HOST', 'HOSTNAME', 'AF_IDENTITY_SECRET'].includes(k) || /^(COOLIFY_|SOURCE_|NIXPACKS_)/.test(k);
 
 class ToolError extends Error {}
 const fail = (message) => { throw new ToolError(message); };

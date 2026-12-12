@@ -5,7 +5,7 @@
 // eWATER Google sign-in gate (see gate.js). An app is only marked ready once its
 // build has finished, it answers /health, and its public address demands sign-in.
 // Each step is recorded, so a failed run can be retried from where it stopped.
-import { isPublicApp } from './gate.js';
+import { isPublicApp, appIdentitySecret } from './gate.js';
 
 export function toSlug(input) {
   return String(input || '')
@@ -63,7 +63,7 @@ ${app.description || '_Not described yet. Ask the person what the app should do,
 
 Everyone who opens ${app.url} has already signed in with ${account}; App Factory's gate does that in front of the app, and it can't be turned off from this repo.
 By default ${everyone} can open the app. Its owner can limit that in App Factory, to themselves or to chosen people; the gate then turns everyone else away before they reach this code.
-${publicNote}Don't build a login page. To know who is using the app, read the \`X-Auth-Email\` request header (and \`X-Auth-Name\`, URL-encoded). \`/_af/logout\` signs them out of this app.
+${publicNote}Don't build a login page. To know who is using the app, read the \`X-Auth-Email\` request header (and \`X-Auth-Name\`, URL-encoded), and accept them only when \`X-Auth-Signature\` checks out against the \`AF_IDENTITY_SECRET\` setting: HMAC-SHA256 of host, email, name (as sent) and \`X-Auth-Time\`, one per line, with the time within 5 minutes. The template's \`identity()\` in \`server.js\` does this; use it, so another app on the server can't pretend to be one of your visitors. \`/_af/logout\` signs them out of this app.
 
 A GET request must never change data. Browsers, link previews and the owner's AI (through App Factory's connector, which can open any path of the app with GET to check it) all make GET requests freely. Use POST, PUT or DELETE for anything that saves, sends or deletes.
 
@@ -304,6 +304,12 @@ export function createProvisioner({
       rebuild = true;
     }
     app.steps.gated = true;
+    // Apps made before identity signing: give them their secret (restarts them once).
+    if (!app.steps.identity) {
+      await coolify.setEnv(app.coolifyUuid, 'AF_IDENTITY_SECRET', appIdentitySecret(cfg, app.slug));
+      app.steps.identity = true;
+      rebuild = true;
+    }
     await save();
     return rebuild;
   }
@@ -358,17 +364,21 @@ export function createProvisioner({
 
       let forceStart = rebuild || !!app.needsRebuild;
       if (!app.coolifyUuid) {
+        // Created without building, so its identity secret is in place for the first build.
         const created = await coolify.createApp({
           name: app.slug,
           description: `${app.name} (by ${app.createdBy}, App Factory)`,
           repoFullName: `${owner}/${app.repo}`,
+          deployNow: false,
         });
         app.coolifyUuid = created.uuid;
-        app.deploymentUuid = created.deployment_uuid || null;
-        app.buildStartedAt = new Date(now()).toISOString();
+        app.deploymentUuid = null;
         app.steps.coolify = true;
         app.steps.privateContainer = true; // created with a fixed name and no public address
-        forceStart = false; // creating it already started the first build
+        await save();
+        await coolify.setEnv(app.coolifyUuid, 'AF_IDENTITY_SECRET', appIdentitySecret(cfg, app.slug));
+        app.steps.identity = true;
+        forceStart = true;
         await save();
       }
 
@@ -423,7 +433,7 @@ export function createProvisioner({
         await registry.put(app);
       }
       // Also protect and re-check apps made before the sign-in gate existed.
-      if (isActive(app) || (app.coolifyUuid && !app.steps?.gated)) run(app);
+      if (isActive(app) || (app.coolifyUuid && (!app.steps?.gated || !app.steps?.identity))) run(app);
     }
   }
 
