@@ -156,6 +156,16 @@ export function isOpenPath(app, rawUri) {
   return openPathsOf(app).some((p) => raw === p || raw.startsWith(`${p}/`));
 }
 
+// An app's own domain name (src/domains.js), once it is registered and pointed at the
+// server: the name itself and www. Checked strictly, because it is written into the
+// proxy's route file.
+const DOMAIN_RE = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.){1,3}[a-z]{2,24}$/;
+export function customHosts(app) {
+  const d = app?.domain;
+  if (!d || !['active', 'ending'].includes(d.status) || !DOMAIN_RE.test(d.name || '')) return [];
+  return [d.name, `www.${d.name}`];
+}
+
 export function createGate({ cfg, registry, log = console }) {
   const tokenKey = subkey(cfg.sessionSecret, 'gate-token');
   const cookieKey = subkey(cfg.sessionSecret, 'gate-cookie');
@@ -176,7 +186,13 @@ export function createGate({ cfg, registry, log = console }) {
   async function appForHost(rawHost) {
     const host = String(rawHost || '').toLowerCase().replace(/:\d+$/, '');
     const suffix = `.${cfg.appsDomain}`;
-    if (!cfg.appsDomain || !host.endsWith(suffix)) return null;
+    if (!cfg.appsDomain) return null;
+    if (!host.endsWith(suffix)) {
+      // Not under the apps domain: an app's own domain name, perhaps.
+      if (!DOMAIN_RE.test(host)) return null;
+      const app = (await registry.all()).find((a) => customHosts(a).includes(host));
+      return app ? { app, host } : null;
+    }
     const slug = host.slice(0, -suffix.length);
     if (!/^[a-z0-9-]+$/.test(slug)) return null;
     const app = await registry.get(slug);
@@ -308,12 +324,13 @@ http:
   function routeYaml(app) {
     const host = new URL(app.url).host;
     const n = `af-${app.slug}`;
+    const rule = [host, ...customHosts(app)].map((h) => `Host(\`${h}\`)`).join(' || ');
     return `# Written by eWATER App Factory for ${app.slug}. Do not edit; it is rewritten automatically.
 # This is the only public route to the app, and every request passes App Factory's sign-in check.
 http:
   routers:
     ${n}:
-      rule: "Host(\`${host}\`)"
+      rule: "${rule}"
       entryPoints:
         - https
       service: ${n}
@@ -322,7 +339,7 @@ http:
       tls:
         certResolver: letsencrypt
     ${n}-http:
-      rule: "Host(\`${host}\`)"
+      rule: "${rule}"
       entryPoints:
         - http
       service: ${n}

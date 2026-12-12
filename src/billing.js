@@ -123,8 +123,15 @@ export function createBilling({ cfg, registry, fetchImpl = fetch, log = console,
     return list;
   }
 
+  // Subscriptions that pay for a domain name (src/domains.js) are told apart by their
+  // metadata, and never touch the person's plan.
+  let domainHandler = null;
+  const forDomain = (sub, session) => sub?.metadata?.kind === 'domain' || session?.metadata?.kind === 'domain';
+
   return {
     enabled,
+    stripe,
+    onDomain(fn) { domainHandler = fn; },
     plans: () => plans,
     publicPlans,
     refresh,
@@ -165,6 +172,7 @@ export function createBilling({ cfg, registry, fetchImpl = fetch, log = console,
       if (!/^cs_[A-Za-z0-9_]+$/.test(String(sessionId || ''))) return null;
       const s = await stripe('GET', `/checkout/sessions/${encodeURIComponent(sessionId)}?expand[]=subscription`);
       if (norm(s.client_reference_id) !== norm(user.email) || s.status !== 'complete' || !s.subscription) return null;
+      if (forDomain(s.subscription, s)) return null;
       return record(user.email, s.subscription);
     },
 
@@ -185,11 +193,13 @@ export function createBilling({ cfg, registry, fetchImpl = fetch, log = console,
       try {
         if (event.type === 'checkout.session.completed' && obj.mode === 'subscription' && obj.subscription) {
           const sub = await stripe('GET', `/subscriptions/${encodeURIComponent(obj.subscription)}`);
-          await record(obj.client_reference_id || obj.metadata?.email, sub);
+          if (forDomain(sub, obj)) await domainHandler?.(sub);
+          else await record(obj.client_reference_id || obj.metadata?.email, sub);
         } else if (event.type?.startsWith('customer.subscription.')) {
           // Re-read it from Stripe, so an old event delivered late can't undo a newer change.
           const sub = await stripe('GET', `/subscriptions/${encodeURIComponent(obj.id)}`);
-          await record(sub.metadata?.email, sub);
+          if (forDomain(sub, obj)) await domainHandler?.(sub);
+          else await record(sub.metadata?.email, sub);
         }
       } catch (e) {
         log.error?.(`[billing] webhook ${event.type}: ${e.message}`);

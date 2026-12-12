@@ -243,6 +243,19 @@ With `STRIPE_SECRET_KEY` and `PLANS` set, anyone Google has verified can sign in
 
 A paying customer's new app opens for its owner only, so customers don't see each other's apps unless an owner chooses to share.
 
+## Own domain names
+
+Where paid plans are on, people on the plans listed in `DOMAIN_PLANS` can give an app its own address, such as `patsbakery.com`, from the app's **Domain name** row.
+
+- **Who owns it.** The name is registered through [Cloudflare Registrar](https://developers.cloudflare.com/registrar/registrar-api/) into the Cloudflare account that runs App Factory, with that account's default contact. The operator owns it; the customer pays for its use.
+- **What it costs.** Cloudflare's yearly price in US dollars (the dearer of the first year and renewal), times `DOMAIN_USD_RATE`, plus `DOMAIN_MARKUP_PERCENT` (default 20), rounded up to a whole pound or dollar. It is charged yearly through Stripe as its own subscription, on top of the plan, in the plans' currency. Premium names, and names above `DOMAIN_MAX_USD`, aren't offered.
+- **Payment first.** Searching and choosing registers nothing. The name is registered only after Stripe confirms payment, because a registration can't be refunded. It is then pointed at the server (an A record for the name, a CNAME for `www`, not proxied) and added to the app's route, so it sits behind the same sign-in gate as the app's first address.
+- **If registration fails after payment** the Stripe subscription is cancelled and the Admin page shows who to refund. Refunds are made by hand in Stripe.
+- **Cancelling.** The owner cancels under **Billing**. Auto-renew is turned off at Cloudflare straight away; the name keeps working until the paid year ends. Cloudflare renews up to 30 days before a name expires, so a customer whose yearly payment then fails has had a renewal the operator paid for.
+- **Limits.** One domain per app. A Cloudflare account holds at most 500 registered domains.
+
+Setting it up: create a **user** API token in Cloudflare (My Profile → API Tokens; account-owned tokens can't use the Registrar) with Account → Registrar: Edit, Zone → Zone: Edit and Zone → DNS: Edit for all zones of the account. The account needs a default payment method, and a default contact with the registration agreement accepted (Domains → Registrations). Set `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `DOMAIN_PLANS` and `DOMAIN_USD_RATE`. The Stripe key also needs write access to Subscriptions (to cancel one after a failed registration). Start with `CLOUDFLARE_REGISTRAR_SANDBOX=true`: Cloudflare's test registrar registers and charges nothing, though Stripe still takes the payment. The Admin page shows whether it is on, how names are priced, and any that need attention.
+
 ## Adding people to an app
 
 With `INVITE_ANYONE` on (the default where `PUBLIC_APPS=true`), an owner can add anyone by email, as an **editor** (changes the app with their Claude) or under **Who can open it**. Being on one of those lists is what lets them sign in: they see and work on what's shared with them, but can't make apps of their own; where they would see **Create app** they see the plans instead. Taken off every list, they're out at once. Each newly added person is emailed what they've been given and how to start, from `EMAIL_FROM` through Resend (`RESEND_API_KEY`), with replies going to the owner. Without a key nobody is emailed, and the owner is shown the link to pass on. One person can send at most 25 invitations a day (admins: no limit).

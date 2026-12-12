@@ -88,6 +88,27 @@ export function loadConfig(env = process.env) {
     // uses to ask App Factory whether a visitor is signed in.
     traefikDir: env.TRAEFIK_DYNAMIC_DIR || '',
     gateUrl: (env.GATE_URL || '').replace(/\/$/, ''),
+
+    // Own domain names (src/domains.js): bought through Cloudflare Registrar into the
+    // account that runs App Factory, and paid for yearly on top of the plan. Off unless
+    // the token, the account and DOMAIN_PLANS are set, and paid plans are on.
+    cloudflareApiToken: env.CLOUDFLARE_API_TOKEN || '',
+    cloudflareAccountId: env.CLOUDFLARE_ACCOUNT_ID || '',
+    cloudflareApiUrl: (env.CLOUDFLARE_API_URL || 'https://api.cloudflare.com/client/v4').replace(/\/$/, ''),
+    // true: Cloudflare's test registrar, which registers nothing and charges nothing.
+    cloudflareSandbox: env.CLOUDFLARE_REGISTRAR_SANDBOX === 'true',
+    // Which plans may buy a domain name, e.g. "pro".
+    domainPlans: list(env.DOMAIN_PLANS),
+    // Cloudflare prices in US dollars. The yearly price charged is that, times
+    // DOMAIN_USD_RATE (what one dollar is in the plans' currency, e.g. 0.8 for pounds),
+    // plus DOMAIN_MARKUP_PERCENT, rounded up to a whole pound/dollar/euro.
+    domainUsdRate: Number(env.DOMAIN_USD_RATE) > 0 ? Number(env.DOMAIN_USD_RATE) : 1,
+    domainMarkupPercent: Number(env.DOMAIN_MARKUP_PERCENT) >= 0 && env.DOMAIN_MARKUP_PERCENT !== undefined && env.DOMAIN_MARKUP_PERCENT !== '' ? Number(env.DOMAIN_MARKUP_PERCENT) : 20,
+    // Names that cost Cloudflare more than this a year (in dollars) aren't offered.
+    domainMaxUsd: Number(env.DOMAIN_MAX_USD) > 0 ? Number(env.DOMAIN_MAX_USD) : 60,
+    // The server's public IPv4 address, where a bought domain is pointed. Empty: the
+    // address PUBLIC_URL resolves to.
+    serverIp: /^\d{1,3}(\.\d{1,3}){3}$/.test(env.SERVER_IP || '') ? env.SERVER_IP : '',
   };
   return cfg;
 }

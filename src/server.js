@@ -20,6 +20,7 @@ import { createConnector } from './mcp.js';
 import { createGuidance } from './guidance.js';
 import { createAppFetch } from './appfetch.js';
 import { createMailer } from './mailer.js';
+import { createDomains } from './domains.js';
 
 const SESSION_COOKIE = 'af_session';
 const LOGIN_COOKIE = 'af_login';
@@ -78,6 +79,9 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   review = createReview({ cfg, github, coolify, registry, provisioner, log: deps.log || console });
   const databases = deps.databases || createDatabases({ cfg, coolify, ...(deps.databaseConnect ? { connect: deps.databaseConnect } : {}) });
   const oauth = deps.oauth || createOAuth({ cfg });
+  // Own domain names, bought through Cloudflare and paid for yearly on top of the plan.
+  const domains = deps.domains || createDomains({ cfg, registry, billing, gate, log: deps.log || console, ...(deps.cloudflareFetch ? { fetchImpl: deps.cloudflareFetch } : {}), ...deps.domainOptions });
+  billing.onDomain?.((sub) => domains.onSubscription(sub));
   const secure = cfg.publicUrl.startsWith('https://');
   const secret = cfg.sessionSecret;
 
@@ -147,7 +151,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     return parts.join(' ');
   }
 
-  async function renderHome(res, user, { error, form, status = 200, notice } = {}) {
+  async function renderHome(res, user, { error, form, status = 200, notice, domainSearch = null } = {}) {
     const apps = (await registry.all()).filter((a) => canSee(a, user));
     const live = await liveStatuses(apps.filter((a) => a.status === 'ready'));
     const profile = (await registry.getUser(user.email)) || {};
@@ -169,7 +173,8 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     const plan = !user.isAdmin && !emailInvited(cfg, user.email) && (own || profile.subscription?.status) ? { ...(own || {}), status: profile.subscription?.status || null, max: maxApps(user) } : null;
     // Added to someone's app but no plan: show what a plan gives instead of "Create app".
     const upsell = maxApps(user) === 0 ? { plans: billing.enabled() ? await billing.publicPlans().catch(() => []) : [], site: cfg.marketingHost ? `https://${cfg.marketingHost}` : '' } : null;
-    send(res, status, homePage({ upsell, user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo, plan }));
+    const domainInfo = domains.enabled() ? { plans: cfg.domainPlans, mayBuy: (a) => domains.mayBuy(a, user), search: domainSearch } : null;
+    send(res, status, homePage({ domainInfo, upsell, user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo, plan }));
   }
 
   // The actions behind the website's buttons, shared with the connector (src/mcp.js).
@@ -306,6 +311,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     } catch (e) {
       checks.membersError = e.message;
     }
+    checks.domains = await domains.status().catch((e) => ({ on: true, error: e.message }));
     checks.traefikDir = await gate.proxyFolderReady();
     checks.verifyAddress = gate.verifyAddress?.();
     checks.protection = [];
@@ -589,6 +595,31 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       return redirect(res, `/#app-${app.slug}`);
     }
 
+    // Own domain name: search (GET), then buy (POST), which goes to Stripe Checkout. The
+    // name is registered only once Stripe confirms the payment.
+    const dm = p.match(/^\/apps\/([a-z0-9-]+)\/domain(\/buy)?$/);
+    if (dm && domains.enabled() && ((req.method === 'GET' && !dm[2]) || (req.method === 'POST' && dm[2]))) {
+      const app = await ownedApp(res, user, dm[1], 'manage');
+      if (!app) return;
+      if (!domains.mayBuy(app, user)) return renderHome(res, user, { error: `${app.name}: a domain name can be bought by the app's owner, on the ${cfg.domainPlans.join(' or ')} plan.`, status: 403 });
+      try {
+        if (dm[2]) return redirect(res, await domains.checkoutUrl(user, app, form.name));
+        const q = String(url.searchParams.get('q') || '');
+        return renderHome(res, user, { domainSearch: { slug: app.slug, q, results: await domains.search(q) } });
+      } catch (e) {
+        return renderHome(res, user, { error: `${app.name}: ${e.message}`, status: e.status || 502, domainSearch: { slug: app.slug, q: String(url.searchParams.get('q') || form.name || ''), results: [] } });
+      }
+    }
+    if (p === '/domains/success' && req.method === 'GET' && domains.enabled()) {
+      try {
+        const done = await domains.confirm(user, url.searchParams.get('session_id'));
+        if (!done) return redirect(res, '/');
+        return renderHome(res, user, { notice: `Thank you. ${done.domain} is being registered and pointed at your app. It usually works within a few minutes; refresh this page to see.` });
+      } catch (e) {
+        return renderHome(res, user, { error: `${e.message}. If you were charged, your domain appears on the app within a few minutes.`, status: 502 });
+      }
+    }
+
     // Shared storage: give the app its own database. Turning it on again repairs it.
     const st = p.match(/^\/apps\/([a-z0-9-]+)\/storage$/);
     if (st && req.method === 'POST') {
@@ -672,6 +703,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
             }
           }
           await gate.removeRoute(slug);
+          await domains.release(app);
           // The repo is deleted for good. If GitHub refuses, the app stays listed with the error,
           // and removing it again picks up from here.
           if (app.repo) await github.deleteRepo(cfg.githubOwner, app.repo);
@@ -733,6 +765,9 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     guidance.syncAll().catch((e) => (deps.log || console).error?.(`[guidance] ${e.message}`));
     setInterval(() => guidance.syncAll().catch(() => {}), 24 * 3600 * 1000).unref();
     setInterval(() => registry.refresh?.().catch(() => {}), 30 * 1000).unref();
+    // Domain names still being registered (a restart, or a slow registry): keep at them.
+    domains.sweep().catch((e) => (deps.log || console).error?.(`[domains] ${e.message}`));
+    setInterval(() => domains.sweep().catch(() => {}), 2 * 60 * 1000).unref();
     // People who connected GitHub before App Factory added members: invite them now.
     editors.syncMembers().catch((e) => (deps.log || console).error?.(`[editors] ${e.message}`));
   };
