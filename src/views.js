@@ -7,8 +7,12 @@ let BRAND = 'eWATER';
 let ACCOUNT = 'your eWATER Google account';
 let PUBLIC_APPS = false;
 let ICON = '';
+let HEADER_BRAND = 'eWATER';
 export function setBrand(cfg) {
   BRAND = cfg.orgName || 'eWATER';
+  // "AppFactory.build App Factory" says the name twice: a name that already is App Factory
+  // is left out of the header.
+  HEADER_BRAND = /app\s*factory/i.test(BRAND) ? '' : BRAND;
   ICON = cfg.siteIcon ? '/icon.svg' : '';
   ACCOUNT = accountPhrase(cfg);
   PUBLIC_APPS = !!cfg.publicApps;
@@ -56,7 +60,7 @@ footer{max-width:920px;margin:0 auto;padding:0 16px 24px;color:var(--muted);font
 export function layout({ title, user, body, refresh }) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)} · App Factory</title>${refresh ? `<meta http-equiv="refresh" content="${refresh}">` : ''}${ICON ? `<link rel="icon" href="${ICON}" type="image/svg+xml"><link rel="alternate icon" href="/favicon.ico">` : ''}<style>${css}</style></head><body>
-<header>${ICON ? `<img src="${ICON}" alt="" style="width:32px;height:32px;border-radius:8px">` : ''}<div class="logo">${esc(BRAND)} <span>App Factory</span></div><div class="sp"></div>
+<header>${ICON ? `<img src="${ICON}" alt="" style="width:32px;height:32px;border-radius:8px">` : ''}<div class="logo">${HEADER_BRAND ? `${esc(HEADER_BRAND)} ` : ''}<span>App Factory</span></div><div class="sp"></div>
 ${user ? `${user.isAdmin ? '<a href="/admin">Admin</a>' : ''}<a href="/">Apps</a>${user.picture ? `<img src="${esc(user.picture)}" alt="">` : ''}<form method="post" action="/auth/logout" style="margin:0"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><button class="ghost" style="padding:4px 10px;font-size:13px">Sign out</button></form>` : ''}
 </header><main>${body}</main>
 <footer>App Factory ${esc(VERSION)}</footer></body></html>`;
