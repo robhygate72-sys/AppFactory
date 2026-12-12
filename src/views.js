@@ -925,9 +925,9 @@ export function landingPage({ cfg, plans = [], ref = '' }) {
   const icon = cfg.siteIcon ? '/icon.svg' : '';
   const db = !!cfg.databaseAdminUrl;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${name}: describe an app, your AI builds it, it's live</title>
-<meta name="description" content="Turn a sentence into a live web app with its own address, sign-in, code repo and automatic deploys. You describe it; Claude or ChatGPT builds it.">
-<meta property="og:title" content="${name}: describe an app, your AI builds it, it's live"><meta property="og:description" content="Works with Claude and with ChatGPT from OpenAI. Your app gets its own web address, sign-in and automatic deploys."><meta property="og:type" content="website"><meta property="og:url" content="https://${esc(cfg.marketingHost || '')}/">
+<title>${name}: the app you keep wishing you had, built today</title>
+<meta name="description" content="Turn the spreadsheet, the paper form or the Friday chore into an app your team opens on any phone. Describe it in a sentence; Claude or ChatGPT builds it, and it's live today. No developer, no waiting.">
+<meta property="og:title" content="${name}: the app you keep wishing you had, built today"><meta property="og:description" content="Describe it in a sentence; your AI builds it and it's live today. Get hours back every week and run things your way."><meta property="og:type" content="website"><meta property="og:url" content="https://${esc(cfg.marketingHost || '')}/">
 ${icon ? `<link rel="icon" href="${icon}" type="image/svg+xml"><link rel="alternate icon" href="/favicon.ico">` : ''}
 <style>
 :root{--navy:#0E1A2B;--navy2:#16263D;--amber:#FFB020;--amber-ink:#8A5A00;--ink:#0E1A2B;--muted:#4A5A6E;--line:#DDE5EA;--bg:#F3F5F8}
@@ -959,24 +959,62 @@ details{background:#fff;border:1px solid var(--line);border-radius:12px;padding:
 footer{padding:36px 0;color:var(--muted);font-size:14px;display:flex;gap:16px;flex-wrap:wrap;align-items:center}
 .ais{display:grid;grid-template-columns:1fr 1fr;gap:18px}.ai{background:#fff;border:1px solid var(--line);border-radius:16px;padding:24px}.ai h3{margin:0 0 8px;font-size:19px}.ai ol{margin:0 0 14px;padding-left:20px;color:var(--muted)}.ai .btn{padding:10px 16px}
 .share{display:inline-block;position:relative}.share>summary{list-style:none;cursor:pointer}.share>summary::-webkit-details-marker{display:none}.share-panel{margin-top:10px;padding:14px;border:1px solid var(--line);border-radius:12px;background:#fff;color:var(--ink);max-width:460px;text-align:left}.share-panel input{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;font:inherit;font-size:14px}.share-panel .links{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.share-panel .btn,.share-panel button{padding:6px 12px;font-size:14px;border-radius:8px;border:1px solid var(--navy);background:#fff;color:var(--navy);font-weight:600;cursor:pointer;text-decoration:none}.share-panel .meta{color:var(--muted);font-size:13px}
+.gains{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}.gain{background:#fff;border:1px solid var(--line);border-radius:16px;padding:24px}.gain .big{font-size:30px;font-weight:800;color:var(--navy);letter-spacing:-.5px;margin:0 0 4px}.gain h3{margin:0 0 6px;font-size:19px}.gain p{margin:0;color:var(--muted)}
+.uses{display:grid;grid-template-columns:1fr 1fr;gap:18px}.use{background:#fff;border:1px solid var(--line);border-radius:16px;padding:24px}.use h3{margin:0 0 12px;font-size:19px}.use ul{margin:0;padding:0;list-style:none}.use li{padding:9px 0;border-top:1px solid var(--line);color:var(--muted)}.use li:first-child{border-top:0}.use li b{color:var(--ink)}
+.mock .was{font-size:14px;color:var(--muted);text-decoration:line-through;text-decoration-color:#E0A0A0;margin:0 0 4px}
+.quote{font-size:clamp(20px,2.6vw,26px);line-height:1.4;max-width:820px;margin:0 auto;text-align:center;font-weight:600}.quote span{color:var(--amber)}
+nav .btn{white-space:nowrap}
+@media(max-width:860px){.gains,.uses{grid-template-columns:1fr}.gain{padding:18px}.gain .big{font-size:24px}.use{padding:18px}}
 @media(max-width:860px){.hero-grid,.steps,.features,.ais{grid-template-columns:1fr}.mock{transform:none}section{padding:56px 0}}
 </style></head><body>
 <header class="hero"><div class="wrap">
 <nav><a class="brand" href="/">${icon ? `<img src="${icon}" alt="">` : ''}${name}</a><span class="sp"></span><a class="link" href="#plans">Plans</a><a class="btn ghost" href="${esc(login)}">Sign in</a></nav>
 <div class="hero-grid"><div>
-<h1>Describe it.<br>Your AI builds it.<br><em>It's live.</em></h1>
-<p class="lead">Turn a sentence into a real web app with its own address, sign-in, code repo and automatic deploys. You talk to Claude or to ChatGPT from OpenAI; ${name} handles the rest.</p>
-<div class="cta"><a class="btn" href="${esc(login)}">Build it with Claude</a><a class="btn" href="${esc(login)}">Build it with OpenAI</a><a class="btn ghost" href="#how">How it works</a></div>
-<p style="color:#C9D6E6;font-size:14px;margin:14px 0 0">Works with both. You connect Claude or OpenAI with an <a href="#ai" style="color:#fff">MCP connector</a>, once.</p>
+<h1>The app you keep wishing you had.<br><em>Built today.</em></h1>
+<p class="lead">The spreadsheet you email round, the paper form, the job you redo by hand every Friday. Describe it in a sentence, and your AI turns it into a real app that you and your team open on any phone. No developer, no waiting list, no IT ticket.</p>
+<div class="cta"><a class="btn" href="${esc(login)}">Build it with Claude</a><a class="btn" href="${esc(login)}">Build it with OpenAI</a><a class="btn ghost" href="#why">What it changes</a></div>
+<p style="color:#C9D6E6;font-size:14px;margin:14px 0 0">Works with the AI you already use: Claude or ChatGPT. You connect it <a href="#ai" style="color:#fff">once</a>.</p>
 </div>
 <div class="mock" aria-hidden="true"><div class="bar"><i></i><i></i><i></i></div>
-<label>App name</label><div class="field">tap_placement</div>
-<label>What should it do?</label><div class="field">A map where field staff propose new tap sites and managers approve them.</div>
-<div class="live"><span class="dot"></span>Live at tap-placement.${esc(cfg.appsDomain || 'appfactory.build')}</div></div>
+<label>Before</label><p class="was">A stock sheet emailed round every Monday, three versions by Wednesday.</p>
+<label>You told your AI</label><div class="field">An app where each site enters its stock on a phone, and I see every site's totals, with a warning when something runs low.</div>
+<div class="live"><span class="dot"></span>Live today at stock-check.${esc(cfg.appsDomain || 'appfactory.build')}</div></div>
 </div></div></header>
 
+<section id="why"><div class="wrap">
+<h2>What changes when the app fits the job</h2><p class="sub">Most people work around software that was made for someone else. ${name} lets you have the tool that fits how you actually work, and change it the moment your work changes.</p>
+<div class="gains">
+<div class="gain"><p class="big">Hours back</p><h3>Stop copying, chasing and re-typing</h3><p>Things get entered once, by the person who knows them. Totals, reminders and reports happen by themselves instead of on your Friday afternoon.</p></div>
+<div class="gain"><p class="big">Today, not next year</p><h3>Ideas stop dying on a wish list</h3><p>No waiting for a developer, a budget or a quote. Describe it this morning, use it this afternoon, improve it tomorrow by asking.</p></div>
+<div class="gain"><p class="big">Your way</p><h3>Fits how you really work</h3><p>Off-the-shelf software makes you fit its shape. Your app does exactly what your team needs, in your words, and nothing you don't.</p></div>
+<div class="gain"><p class="big">One link</p><h3>Everyone on the same page</h3><p>No more "which version is the latest?". The whole team opens the same app on a phone or laptop and sees the same, up-to-date picture.</p></div>
+<div class="gain"><p class="big">Looks the part</p><h3>Something you're proud to send</h3><p>Its own web address, secure sign-in, and on Pro your own domain. Send it to a customer, a client or the whole family.</p></div>
+<div class="gain"><p class="big">Safe to try</p><h3>Nothing to lose</h3><p>Every change is checked before it goes live, and a broken one never replaces a working one. Nothing to install; cancel any time.</p></div>
+</div></div></section>
+
+<section style="padding-top:0"><div class="wrap">
+<h2>What people make</h2><p class="sub">If you can explain it to a colleague, your AI can build it.</p>
+<div class="uses">
+<div class="use"><h3>For your work</h3><ul>
+<li><b>Job tracker</b> for a small team: who's on what, what's late, photos from site.</li>
+<li><b>Stock and orders</b> entered on a phone, with a warning before you run out.</li>
+<li><b>Booking or enquiry form</b> that lands in one list instead of five inboxes.</li>
+<li><b>Inspection checklist</b> that turns into a tidy report the moment it's done.</li>
+<li><b>Client portal</b> where customers see their own jobs, documents and invoices.</li>
+</ul></div>
+<div class="use"><h3>For your life</h3><ul>
+<li><b>Family chores and pocket money</b>, ticked off on the kids' phones.</li>
+<li><b>Club or team hub</b>: fixtures, who's available, subs paid.</li>
+<li><b>Wedding or party site</b> with RSVPs, dietary needs and directions.</li>
+<li><b>Trip planner</b> shared with friends: plans, costs and who owes what.</li>
+<li><b>A game</b> for the family, with your own rules and a high-score table.</li>
+</ul></div>
+</div></div></section>
+
+<section class="dark" style="padding:56px 0"><div class="wrap"><p class="quote">You already know what would make your week easier. <span>Now you can just have it.</span></p></div></section>
+
 <section id="how"><div class="wrap">
-<h2>From idea to live app in three steps</h2><p class="sub">No servers to set up, no deploy scripts, no login pages to write.</p>
+<h2>From idea to live app in three steps</h2><p class="sub">No servers to set up, no code to write, no login pages to build.</p>
 <div class="steps">
 <div class="step"><b class="n">1</b><h3>Name your app</h3><p>Pick a name and say in a sentence what it's for. It gets its own web address and a private code repo straight away.</p></div>
 <div class="step"><b class="n">2</b><h3>Tell your AI what you want</h3><p>Connect Claude or ChatGPT (OpenAI) with an MCP connector, then describe the first screen in a chat. Your AI writes the code.</p></div>
@@ -991,7 +1029,7 @@ footer{padding:36px 0;color:var(--muted);font-size:14px;display:flex;gap:16px;fl
 </div></div></section>
 
 <section style="background:#fff"><div class="wrap">
-<h2>Everything a real app needs, already done</h2><p class="sub">The parts that usually take weeks are built in, so your AI can spend its time on what your app actually does.</p>
+<h2>The technical bits, already done</h2><p class="sub">The parts that usually take a developer weeks are built in, so your AI spends its time on what your app is for.</p>
 <div class="features">
 <div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg><h3>Its own web address</h3><p>Every app lives at its own name, with HTTPS set up and renewed for you.</p></div>
 <div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><h3>Sign-in built in</h3><p>Choose who can open each app: only you, people you name, or anyone on the web.</p></div>
@@ -1011,6 +1049,7 @@ ${plans.length ? `<div class="plans">${planCards(plans, { action: (p) => `${f}/b
 <section><div class="wrap" style="max-width:820px">
 <h2>Questions</h2>
 <details><summary>Do I need to know how to code?</summary><p>No. You describe what you want in plain words and your AI writes the code. If you do code, the repo is yours to work in directly.</p></details>
+<details><summary>What if it isn't quite right?</summary><p>Tell your AI what to change, the way you'd tell a colleague: "make the buttons bigger", "add a column for the supplier", "email me when stock is low". It changes the app and it's live a couple of minutes later. If a change breaks something, the working version stays live.</p></details>
 <details><summary>Which AI can I use?</summary><p>Claude, or ChatGPT from OpenAI. Both connect to ${name} with an MCP connector, which you add once in the AI's settings. Any other AI tool that takes MCP connectors works the same way. You pay your AI provider separately; custom connectors need one of their paid plans.</p></details>
 <details><summary>What do I need besides a plan?</summary><p>A Google account to sign in, and Claude or ChatGPT to build with. A free GitHub account is needed only to create apps from the website or to work in the code yourself.</p></details>
 <details><summary>What are the limits?</summary><p>Each plan sets how many apps you can have, and how much memory, processor time, database space, visits a month and how many builds a day each one gets. Starter apps go to sleep when nobody is using them and wake on the next visit; Pro apps are always on and can use your own domain. The plans above list them. If an app outgrows Starter, moving to Pro raises its limits within a few minutes.</p></details>
@@ -1019,7 +1058,7 @@ ${plans.length ? `<div class="plans">${planCards(plans, { action: (p) => `${f}/b
 <details><summary>Can I cancel?</summary><p>Yes, any time, from Manage billing. When your plan ends you can no longer change your apps${pauseDays ? `, and after ${pauseDays} days they are paused. They are kept for at least 90 days: choose a plan again and they start within a few minutes` : ''}.</p></details>
 </div></section>
 
-<div class="wrap"><footer><span>${name}</span><span class="sp" style="flex:1"></span>${shareBox({ url: `https://${cfg.marketingHost || new URL(f).host}/${r ? `?${r}` : ''}`, title: cfg.orgName || 'App Factory', text: `Describe an app and your AI builds it: ${cfg.orgName || 'App Factory'} works with Claude and ChatGPT.`, label: 'Share' })}<a href="${esc(login)}">Sign in</a><a href="#plans">Plans</a></footer>${cfg.requireTerms ? `<p style="font-size:13px;color:var(--muted);padding:0 0 28px;margin:0;display:flex;gap:6px 14px;flex-wrap:wrap">${DOCS.map(([slug, title]) => `<a href="/${slug}" style="color:inherit">${esc(title)}</a>`).join('')}</p>` : ''}</div>
+<div class="wrap"><footer><span>${name}</span><span class="sp" style="flex:1"></span>${shareBox({ url: `https://${cfg.marketingHost || new URL(f).host}/${r ? `?${r}` : ''}`, title: cfg.orgName || 'App Factory', text: `The app you keep wishing you had, built today: describe it and your AI builds it. ${cfg.orgName || 'App Factory'} works with Claude and ChatGPT.`, label: 'Share' })}<a href="${esc(login)}">Sign in</a><a href="#plans">Plans</a></footer>${cfg.requireTerms ? `<p style="font-size:13px;color:var(--muted);padding:0 0 28px;margin:0;display:flex;gap:6px 14px;flex-wrap:wrap">${DOCS.map(([slug, title]) => `<a href="/${slug}" style="color:inherit">${esc(title)}</a>`).join('')}</p>` : ''}</div>
 ${shareScript}</body></html>`;
 }
 
