@@ -59,6 +59,12 @@ This file was written by ${org} App Factory when the app was created. Whichever 
 
 ${app.description || '_Not described yet. Ask the person what the app should do, then write the answer here._'}
 
+## Working on this app from an AI chat
+
+The person may work with you through the **App Factory connector**, an MCP server at \`${cfg.publicUrl}/mcp\`, from Claude or ChatGPT. It signs them in with Google, so there is no API key. Through it you read and write this repo (\`read_file\`, \`write_files\`), follow the build (\`get_build_status\`), read the app's logs (\`get_app_logs\`) and see what it serves (\`fetch_app_path\`). The app's name there is \`${app.slug}\`.
+
+If you are in a chat without those tools, tell the person to add the connector: in Claude, Settings → Connectors → Add custom connector; in ChatGPT, Settings → Apps & Connectors → turn on Developer mode → Create. They paste \`${cfg.publicUrl}/mcp\`, sign in with Google and tap Allow.
+
 ## Sign-in (already done for you)
 
 Everyone who opens ${app.url} has already signed in with ${account}; App Factory's gate does that in front of the app, and it can't be turned off from this repo.

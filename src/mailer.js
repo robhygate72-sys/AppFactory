@@ -47,7 +47,7 @@ export function createMailer({ cfg, fetchImpl = fetch, log = console, now = () =
         `To start:`,
         [
           `Sign in at ${cfg.publicUrl} with Google, using this address (${to}).`,
-          `On your dashboard, open "Build from your AI chat" and add ${cfg.orgName} as a connector (MCP) in Claude or in ChatGPT. The steps for each are there.`,
+          `Add the App Factory connector (MCP) to your AI, once. In Claude: Settings → Connectors → Add custom connector. In ChatGPT: Settings → Apps & Connectors → turn on Developer mode → Create. Paste ${cfg.publicUrl}/mcp, sign in with Google and tap Allow.`,
           `Ask your AI to change ${app.name}, for example: "In ${app.slug}, add a search box".`,
         ],
         `As an editor you can change ${app.name}, but you can't create apps of your own.`,

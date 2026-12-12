@@ -191,6 +191,7 @@ export function claudePrompt(app, { cfg, branch }) {
     `Before changing anything, read APP.md and CLAUDE.md in this repo, and GUARDRAILS.md if it is there (${BRAND}\'s rules for every app). They explain how App Factory apps work: who can open them, sign-in, storing data, and what must not be changed.`,
     'Then tell me in a few plain sentences what you plan to build first, and build it.',
     where,
+    `For this app's build status, logs and settings, use the App Factory connector if you have it.\n${connectorBrief(cfg)}`,
     `If anything is unclear, ask me before you guess. App Factory: ${cfg.publicUrl}`,
   ].join('\n\n');
 }
@@ -198,6 +199,16 @@ export function claudeLink(app, { cfg, branch }) {
   // Claude wants %20 for spaces, not +, so the query is built by hand.
   const enc = (v) => encodeURIComponent(v).replace(/['()!*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
   return `https://claude.ai/code?prompt=${enc(claudePrompt(app, { cfg, branch }))}&repositories=${encodeURIComponent(`${cfg.githubOwner}/${app.repo}`).replace(/%2F/g, '/')}`;
+}
+
+// The App Factory connector, described for an AI: its address, how the person adds it, and
+// how to work with it. Goes into every first message App Factory writes for an AI.
+export function connectorBrief(cfg) {
+  const url = `${cfg.publicUrl}/mcp`;
+  return [
+    `App Factory connector (MCP server): ${url}`,
+    `It signs me in with Google (OAuth), so there is no API key. If you don't have its tools (list_apps, read_file, write_files, get_build_status, get_app_logs), stop and tell me to add it as a custom connector with that address: in Claude, Settings → Connectors → Add custom connector; in ChatGPT, Settings → Apps & Connectors → turn on Developer mode → Create, and choose OAuth. Then I sign in with Google and tap Allow.`,
+  ].join('\n');
 }
 
 // "Build it with OpenAI": opens ChatGPT with a first message that tells it to use the App
@@ -209,7 +220,7 @@ export function connectorPrompt(app, { cfg }) {
     app.description ? `What it should do: ${app.description}` : 'It has no description yet, so ask me what it should do.',
     'Start with list_guidance and read every guardrail, then get_app, then read APP.md and CLAUDE.md with read_file. They explain how App Factory apps work and what must not be changed.',
     'Then tell me in a few plain sentences what you plan to build first, and build it with write_files. Check the build with get_build_status.',
-    `If the connector isn't available, tell me to add it: the steps are under "Build from your AI chat" at ${cfg.publicUrl}`,
+    connectorBrief(cfg),
   ].join('\n\n');
 }
 export const openaiLink = (app, { cfg }) => `https://chatgpt.com/?q=${encodeURIComponent(connectorPrompt(app, { cfg }))}`;
@@ -454,9 +465,9 @@ ${app.domain?.note ? `<div class="note">${esc(app.domain.note)}</div>` : ''}
 
 // "Build with Claude" from an AI chat: opens Claude with the first message written. Claude
 // works on the app through the App Factory connector, so no GitHub account is needed.
-export function chatLink(app) {
-  const msg = `Use the App Factory connector to work on my app "${app.slug}" (${app.url}). Read its APP.md and CLAUDE.md first, then ask me what I'd like to change.`;
-  return `https://claude.ai/new?q=${encodeURIComponent(msg)}`;
+// The same first message as ChatGPT gets, connector address included.
+export function chatLink(app, cfg) {
+  return `https://claude.ai/new?q=${encodeURIComponent(connectorPrompt(app, { cfg }))}`;
 }
 
 function appCard(app, { user, cfg, live, perms, review, profile, storageReady, connected = false, refCode, limitsOf, isOver, domainInfo = null }) {
@@ -482,7 +493,7 @@ function appCard(app, { user, cfg, live, perms, review, profile, storageReady, c
   // connect it); Claude Code stays on offer for people who have connected GitHub.
   const build = !ready ? ''
     : cfg.githubOptional
-      ? `<a class="btn" href="${connected ? esc(chatLink(app)) : '#connector'}"${connected ? ' target="_blank" rel="noopener"' : ''}>Build with Claude</a>`
+      ? `<a class="btn" href="${connected ? esc(chatLink(app, cfg)) : '#connector'}"${connected ? ' target="_blank" rel="noopener"' : ''}>Build with Claude</a>`
       : `<a class="btn" href="${esc(claudeLink(app, { cfg, branch: myBranch }))}" target="_blank" rel="noopener">Build with Claude</a>`;
   const more = [
     ready && (linked || user.isAdmin) ? `<a href="${esc(app.repoUrl)}" target="_blank" rel="noopener">GitHub repo</a>` : '',
