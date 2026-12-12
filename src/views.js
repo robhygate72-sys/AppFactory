@@ -959,6 +959,8 @@ details{background:#fff;border:1px solid var(--line);border-radius:12px;padding:
 footer{padding:36px 0;color:var(--muted);font-size:14px;display:flex;gap:16px;flex-wrap:wrap;align-items:center}
 .ais{display:grid;grid-template-columns:1fr 1fr;gap:18px}.ai{background:#fff;border:1px solid var(--line);border-radius:16px;padding:24px}.ai h3{margin:0 0 8px;font-size:19px}.ai ol{margin:0 0 14px;padding-left:20px;color:var(--muted)}.ai .btn{padding:10px 16px}
 .share{display:inline-block;position:relative}.share>summary{list-style:none;cursor:pointer}.share>summary::-webkit-details-marker{display:none}.share-panel{margin-top:10px;padding:14px;border:1px solid var(--line);border-radius:12px;background:#fff;color:var(--ink);max-width:460px;text-align:left}.share-panel input{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;font:inherit;font-size:14px}.share-panel .links{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.share-panel .btn,.share-panel button{padding:6px 12px;font-size:14px;border-radius:8px;border:1px solid var(--navy);background:#fff;color:var(--navy);font-weight:600;cursor:pointer;text-decoration:none}.share-panel .meta{color:var(--muted);font-size:13px}
+.does{display:grid;grid-template-columns:repeat(3,1fr);gap:22px 28px}.does>div{border-left:3px solid var(--amber);padding:2px 0 2px 14px}.does b{display:block;font-size:18px;margin-bottom:4px}.does span{color:var(--muted)}
+@media(max-width:860px){.does{grid-template-columns:1fr;gap:16px}}
 .gains{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}.gain{background:#fff;border:1px solid var(--line);border-radius:16px;padding:24px}.gain .big{font-size:30px;font-weight:800;color:var(--navy);letter-spacing:-.5px;margin:0 0 4px}.gain h3{margin:0 0 6px;font-size:19px}.gain p{margin:0;color:var(--muted)}
 .uses{display:grid;grid-template-columns:1fr 1fr;gap:18px}.use{background:#fff;border:1px solid var(--line);border-radius:16px;padding:24px}.use h3{margin:0 0 12px;font-size:19px}.use ul{margin:0;padding:0;list-style:none}.use li{padding:9px 0;border-top:1px solid var(--line);color:var(--muted)}.use li:first-child{border-top:0}.use li b{color:var(--ink)}
 .mock .was{font-size:14px;color:var(--muted);text-decoration:line-through;text-decoration-color:#E0A0A0;margin:0 0 4px}
@@ -968,11 +970,11 @@ nav .btn{white-space:nowrap}
 @media(max-width:860px){.hero-grid,.steps,.features,.ais{grid-template-columns:1fr}.mock{transform:none}section{padding:56px 0}}
 </style></head><body>
 <header class="hero"><div class="wrap">
-<nav><a class="brand" href="/">${icon ? `<img src="${icon}" alt="">` : ''}${name}</a><span class="sp"></span><a class="link" href="#plans">Plans</a><a class="btn ghost" href="${esc(login)}">Sign in</a></nav>
+<nav><a class="brand" href="/">${icon ? `<img src="${icon}" alt="">` : ''}${name}</a><span class="sp"></span><a class="link" href="#what">What it does</a><a class="link" href="#plans">Plans</a><a class="btn ghost" href="${esc(login)}">Sign in</a></nav>
 <div class="hero-grid"><div>
 <h1>The app you keep wishing you had.<br><em>Built today.</em></h1>
 <p class="lead">The spreadsheet you email round, the paper form, the job you redo by hand every Friday. Describe it in a sentence, and your AI turns it into a real app that you and your team open on any phone. No developer, no waiting list, no IT ticket.</p>
-<div class="cta"><a class="btn" href="${esc(login)}">Build it with Claude</a><a class="btn" href="${esc(login)}">Build it with OpenAI</a><a class="btn ghost" href="#why">What it changes</a></div>
+<div class="cta"><a class="btn" href="${esc(login)}">Build it with Claude</a><a class="btn" href="${esc(login)}">Build it with OpenAI</a><a class="btn ghost" href="#what">What it does</a></div>
 <p style="color:#C9D6E6;font-size:14px;margin:14px 0 0">Works with the AI you already use: Claude or ChatGPT. You connect it <a href="#ai" style="color:#fff">once</a>.</p>
 </div>
 <div class="mock" aria-hidden="true"><div class="bar"><i></i><i></i><i></i></div>
@@ -980,6 +982,19 @@ nav .btn{white-space:nowrap}
 <label>You told your AI</label><div class="field">An app where each site enters its stock on a phone, and I see every site's totals, with a warning when something runs low.</div>
 <div class="live"><span class="dot"></span>Live today at stock-check.${esc(cfg.appsDomain || 'appfactory.build')}</div></div>
 </div></div></header>
+
+<section id="what" style="background:#fff"><div class="wrap">
+<h2>What ${name} does</h2><p class="sub">You tell your AI (Claude or ChatGPT) what you want, in plain words. ${name} gives it everything it needs to build a real app for you, and then keeps that app running.</p>
+<div class="does">
+<div><b>Builds it</b><span>Your AI writes the app from your description, and changes it whenever you ask.</span></div>
+<div><b>Puts it online</b><span>It gets its own web address, like <i>your-app.${esc(cfg.appsDomain || 'appfactory.build')}</i>, that opens on any phone or computer.</span></div>
+<div><b>Keeps it private</b><span>Sign-in is built in: only the people you choose get in, or anyone at all if you like.</span></div>
+${db ? `<div><b>Remembers your data</b><span>Everything people enter is kept in the app's own database, shared by everyone and backed up every night.</span></div>` : '<div><b>One link for everyone</b><span>Send the address and everyone sees the same app, always the latest version.</span></div>'}
+<div><b>Updates in minutes</b><span>Ask for a change and it's live a couple of minutes later. If something breaks, the working version stays.</span></div>
+<div><b>Lets others help</b><span>Invite people to use the app, or to improve it with their own AI.</span></div>
+</div>
+<p class="sub" style="margin:24px 0 0;font-weight:600;color:var(--ink)">In short: you describe it, your AI builds it, ${name} runs it.</p>
+</div></section>
 
 <section id="why"><div class="wrap">
 <h2>What changes when the app fits the job</h2><p class="sub">Most people work around software that was made for someone else. ${name} lets you have the tool that fits how you actually work, and change it the moment your work changes.</p>
