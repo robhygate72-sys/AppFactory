@@ -256,6 +256,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       for (const d of checks.storage.databases) d.app = owners[d.name] || null;
     }
     try {
+      checks.personalOwner = await editors.ownerIsUser();
       checks.members = await withTimeout(editors.syncMembers(), 15000);
       checks.basePermission = await withTimeout(github.orgBasePermission(cfg.githubOwner), 5000);
     } catch (e) {

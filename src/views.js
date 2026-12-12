@@ -467,6 +467,7 @@ const mb = (bytes) => (bytes < 1048576 ? '<1 MB' : `${Math.round(bytes / 1048576
 
 // Admin page: who is in the GitHub organisation, and whether members can see every repo.
 function membersRow(checks, cfg) {
+  if (checks.personalOwner) return `<code>${esc(cfg.githubOwner)}</code> is a personal GitHub account, so there are no members: people who connect GitHub are invited to each app's repo instead.`;
   if (checks.membersError) return `<span class="err">${esc(checks.membersError)}</span>`;
   const rows = checks.members || [];
   const pill = { active: '<span class="pill ok">Member</span>', pending: '<span class="pill">Invited, not accepted yet</span>', error: '<span class="pill bad">Not added</span>' };
@@ -583,7 +584,8 @@ ${row('App protection', (checks.protection || []).length ? checks.protection.map
   }).join('') : '<span class="meta">No apps yet.</span>')}
 ${row('Shared storage', storageRow(checks.storage))}
 ${row('Version', `<code>${esc(VERSION)}</code> (version number, then the commit that is running)`)}
-${row('Allowed Google domains', cfg.allowedDomains.map(esc).join(', '))}
+${cfg.allowedDomains.length ? row('Allowed Google domains', cfg.allowedDomains.map(esc).join(', ')) : ''}
+${cfg.allowedEmails.length ? row('Invited people', cfg.allowedEmails.map(esc).join(', ')) : ''}
 ${row('Admins', cfg.adminEmails.map(esc).join(', ') || '<span class="meta">none set</span>')}
 </table></div>`,
   });

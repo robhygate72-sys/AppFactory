@@ -97,6 +97,7 @@ export function createEditors({ cfg, github, registry, log = console, onAccess }
     },
     isOwner,
     allowedEmail,
+    ownerIsUser,
 
     async add(app, email, by) {
       email = norm(email);
