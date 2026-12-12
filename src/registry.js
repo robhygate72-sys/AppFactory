@@ -6,10 +6,26 @@ import path from 'node:path';
 export function createRegistry(dataDir) {
   const file = path.join(dataDir, 'apps.json');
   let cache = null;
+  let cacheStamp = '';
   let writing = Promise.resolve();
 
+  // The file's identity and last change. During a deploy the old and new App Factory
+  // share this file for a few seconds, so a copy in memory is used only while the file
+  // is still the one this process last read or wrote; otherwise it is read again.
+  async function stamp() {
+    try {
+      const st = await fs.stat(file);
+      return `${st.ino}:${st.size}:${st.mtimeMs}`;
+    } catch (e) {
+      if (e.code === 'ENOENT') return 'none';
+      throw e;
+    }
+  }
+
   async function load() {
-    if (cache) return cache;
+    await writing;
+    const now = await stamp();
+    if (cache && now === cacheStamp) return cache;
     try {
       cache = JSON.parse(await fs.readFile(file, 'utf8'));
     } catch (e) {
@@ -17,6 +33,7 @@ export function createRegistry(dataDir) {
       cache = { apps: {} };
     }
     cache.users ??= {};
+    cacheStamp = now;
     return cache;
   }
 
@@ -27,6 +44,7 @@ export function createRegistry(dataDir) {
       const tmp = `${file}.${process.pid}.tmp`;
       await fs.writeFile(tmp, data);
       await fs.rename(tmp, file);
+      cacheStamp = await stamp();
     });
     return writing;
   }

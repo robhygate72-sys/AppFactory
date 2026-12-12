@@ -145,3 +145,20 @@ test('the site icon is served only when SITE_ICON names one, and only that file'
   assert.notEqual(off.svg.headers.get('content-type'), 'image/svg+xml', 'no icon file is served');
   assert.doesNotMatch(off.page, /rel="icon"/);
 });
+
+test('two App Factories sharing the data folder (as during a deploy) see each other\'s saves', async () => {
+  const { createRegistry } = await import('../src/registry.js');
+  const os = (await import('node:os')).default;
+  const fs = (await import('node:fs/promises')).default;
+  const path = (await import('node:path')).default;
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'af-reg-'));
+  const oldOne = createRegistry(dir);
+  const newOne = createRegistry(dir);
+  assert.deepEqual(await newOne.all(), []); // the new one reads the list first
+  await oldOne.put({ slug: 'robs-first-demo', createdAt: '2026-12-12T11:30:00Z' }); // the old one makes an app
+  await new Promise((r) => setTimeout(r, 15));
+  await newOne.putUser('rob@gmail.com', { githubUser: 'rob' }); // then the new one saves
+  const fresh = createRegistry(dir);
+  assert.ok(await fresh.get('robs-first-demo'), 'the app made by the old one is kept');
+  assert.ok(await fresh.getUser('rob@gmail.com'));
+});
