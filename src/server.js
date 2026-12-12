@@ -1,0 +1,637 @@
+import http from 'node:http';
+import fs from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { loadConfig, missingSettings } from './config.js';
+import { sign, unsign, parseCookies, cookie, csrfToken, randomId } from './session.js';
+import { createGoogleAuth } from './auth.js';
+import { createGitHub } from './github.js';
+import { createCoolify } from './coolify.js';
+import { createRegistry } from './registry.js';
+import { createProvisioner, toSlug, validateSlug, isActive } from './provision.js';
+import { loginPage, homePage, adminPage, errorPage, connectPage, guidancePage, setBrand } from './views.js';
+import { createGate, safePath, parseOpenPaths, parseAccess, canOpen, openToAll } from './gate.js';
+import { createEditors } from './editors.js';
+import { createGithubOAuth } from './github-oauth.js';
+import { createReview } from './review.js';
+import { createDatabases } from './databases.js';
+import { createOAuth } from './oauth.js';
+import { createConnector } from './mcp.js';
+import { createGuidance } from './guidance.js';
+import { createAppFetch } from './appfetch.js';
+
+const SESSION_COOKIE = 'af_session';
+const LOGIN_COOKIE = 'af_login';
+const SESSION_HOURS = 12;
+
+async function readForm(req, limit = 32 * 1024) {
+  let size = 0;
+  const chunks = [];
+  for await (const c of req) {
+    size += c.length;
+    if (size > limit) throw Object.assign(new Error('Form too large'), { status: 413 });
+    chunks.push(c);
+  }
+  return Object.fromEntries(new URLSearchParams(Buffer.concat(chunks).toString()));
+}
+
+async function readBody(req, limit) {
+  let size = 0;
+  const chunks = [];
+  for await (const c of req) {
+    size += c.length;
+    if (size > limit) throw Object.assign(new Error('Request too large'), { status: 413 });
+    chunks.push(c);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function withTimeout(promise, ms) {
+  return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+}
+
+export function createApp(cfg = loadConfig(), deps = {}) {
+  setBrand(cfg);
+  const github = deps.github || createGitHub(cfg);
+  const coolify = deps.coolify || createCoolify(cfg);
+  const registry = deps.registry || createRegistry(cfg.dataDir);
+  const google = deps.google || createGoogleAuth(cfg);
+  const gate = deps.gate || createGate({ cfg, registry, log: deps.log || console });
+  let review;
+  const editors = createEditors({ cfg, github, registry, log: deps.log || console, onAccess: (app, login) => review?.ensureBranch(app, login) });
+  const ghOAuth = deps.ghOAuth || createGithubOAuth(cfg);
+  const GH_COOKIE = 'af_gh';
+  const guidance = deps.guidance || createGuidance({ cfg, log: deps.log || console, ...(deps.guidanceClone ? { clone: deps.guidanceClone } : {}) });
+  const provisioner = deps.provisioner || createProvisioner({ cfg, github, coolify, registry, gate, guidance, log: deps.log || console, ...deps.provisionerOptions });
+  review = createReview({ cfg, github, coolify, registry, provisioner, log: deps.log || console });
+  const databases = deps.databases || createDatabases({ cfg, coolify, ...(deps.databaseConnect ? { connect: deps.databaseConnect } : {}) });
+  const oauth = deps.oauth || createOAuth({ cfg });
+  const secure = cfg.publicUrl.startsWith('https://');
+  const secret = cfg.sessionSecret;
+
+  function currentUser(req) {
+    const s = unsign(secret, parseCookies(req.headers.cookie)[SESSION_COOKIE]);
+    if (!s?.email) return null;
+    return { ...s, isAdmin: cfg.adminEmails.includes(s.email), csrf: csrfToken(secret, s.sid) };
+  }
+
+  function send(res, status, html, headers = {}) {
+    res.writeHead(status, {
+      'content-type': 'text/html; charset=utf-8',
+      'x-frame-options': 'DENY',
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'same-origin',
+      ...headers,
+    });
+    res.end(html);
+  }
+  const redirect = (res, to, headers = {}) => {
+    res.writeHead(303, { location: to, ...headers });
+    res.end();
+  };
+  const sendError = (res, user, title, message, status) => {
+    const e = errorPage({ user, title, message, status });
+    send(res, e.status, e.html);
+  };
+
+  async function liveStatuses(apps) {
+    const out = {};
+    await Promise.all(
+      apps.filter((a) => a.coolifyUuid).map(async (a) => {
+        try {
+          out[a.slug] = await withTimeout(coolify.getApp(a.coolifyUuid), 3000);
+        } catch {
+          out[a.slug] = null;
+        }
+      }),
+    );
+    return out;
+  }
+
+  // Who sees an app in the list: everyone, unless its owner has limited who can open it.
+  // Then only the people who can open it, its editors (they work on its code), and admins.
+  const canSee = (app, user) => user.isAdmin || openToAll(app) || canOpen(app, user.email) || editors.canEdit(app, user);
+  // Who decides what goes live (review on/off, approving a change): the owner or an admin,
+  // but for an app with limited access the owner alone. An admin can open such an app to
+  // debug it, without being able to publish to it.
+  const canPublish = (app, user) => (openToAll(app) ? editors.canManage(app, user) : editors.isOwner(app, user));
+
+  async function renderHome(res, user, { error, form, status = 200, notice } = {}) {
+    const apps = (await registry.all()).filter((a) => canSee(a, user));
+    const live = await liveStatuses(apps.filter((a) => a.status === 'ready'));
+    const profile = (await registry.getUser(user.email)) || {};
+    const waiting = profile.githubUser ? [] : await editors.waitingFor(user);
+    const perms = { canEdit: (a) => editors.canEdit(a, user), canManage: (a) => editors.canManage(a, user) };
+    // Changes waiting for review, for apps this person can work on.
+    const reviews = {};
+    await Promise.all(
+      apps.filter((a) => a.review?.enabled && perms.canEdit(a)).map(async (a) => {
+        try {
+          reviews[a.slug] = await withTimeout(review.candidates(a), 8000);
+        } catch (e) {
+          reviews[a.slug] = { error: e.message };
+        }
+      }),
+    );
+    const connectorInfo = { url: oauth.resource, connections: await oauth.connections(user.email) };
+    send(res, status, homePage({ user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo }));
+  }
+
+  // The actions behind the website's buttons, shared with the connector (src/mcp.js).
+  // Each returns { error } with a message for the person, or the result.
+  const ops = {
+    create: tryCreate,
+    redeploy(app) {
+      if (!app.coolifyUuid) return { error: `${app.name} has to finish setting up first.` };
+      if (provisioner.isRunning(app.slug)) return { error: `${app.name}: a build or check is already running. Try again when it has finished.` };
+      provisioner.run(app, { rebuild: true }); // rebuilds, then re-checks before marking it live
+      return {};
+    },
+    async setAccess(app, user, mode, emailsText) {
+      const parsed = parseAccess(String(mode || ''), emailsText, cfg);
+      if (parsed.error) return { error: `${app.name}: ${parsed.error}` };
+      const emails = parsed.emails.filter((e) => e !== app.createdBy);
+      // "Selected people" with only the owner listed is the same as "Only me".
+      app.access = { mode: parsed.mode === 'selected' && !emails.length ? 'owner' : parsed.mode, emails, by: user.email, at: new Date().toISOString() };
+      await registry.put(app);
+      return { app };
+    },
+    async enableStorage(app, user) {
+      if (!app.coolifyUuid) return { error: `${app.name}: the app has to finish setting up first.` };
+      if (provisioner.isRunning(app.slug)) return { error: `${app.name}: a build or check is running. Try again when it has finished.` };
+      try {
+        const { name } = await databases.enable(app);
+        app.database = { name, by: app.database?.by || user.email, at: app.database?.at || new Date().toISOString() };
+        await registry.put(app);
+      } catch (e) {
+        return { error: `${app.name}: ${e.message}` };
+      }
+      provisioner.run(app, { rebuild: true }); // the app picks up DATABASE_URL when it restarts
+      return { app };
+    },
+    async setReview(app, user, on) {
+      try {
+        if (on) await review.enable(app, user);
+        else await review.disable(app);
+      } catch (e) {
+        return { error: `${app.name}: ${e.message}` };
+      }
+      return { app };
+    },
+  };
+  const connector = createConnector({ cfg, registry, github, coolify, provisioner, review, editors, databases, guidance, appFetch: createAppFetch({ cfg, ...(deps.appAddress ? { address: deps.appAddress } : {}), ...(deps.appFetchTimeoutMs ? { timeoutMs: deps.appFetchTimeoutMs } : {}) }), ops, canSee, canPublish, log: deps.log || console });
+
+  async function createAppHandler(req, res, user, form) {
+    const r = await tryCreate(user, form);
+    if (r.error) return renderHome(res, user, { error: r.error, form, status: 400 });
+    return redirect(res, '/');
+  }
+
+  // The website asks for a connected GitHub account first, because people there go on to
+  // work through GitHub. Through the connector the AI works through App Factory, so no
+  // GitHub account is needed.
+  async function tryCreate(user, form, { requireGithub = true } = {}) {
+    const slug = toSlug(String(form.name || ''));
+    const profile = await registry.getUser(user.email);
+    const githubUser = profile?.verified ? profile.githubUser : '';
+    const description = String(form.description || '').trim().slice(0, 2000);
+    const fail = (error) => ({ error });
+
+    const missing = missingSettings(cfg);
+    if (missing.length) return fail(`App Factory isn't set up yet (missing ${missing.join(', ')}). Ask an admin.`);
+    const gateReady = await gate.proxyFolderReady();
+    if (gateReady !== true) return fail(`New apps are paused until the sign-in gate is connected (${gateReady}). Ask an admin.`);
+    const bad = validateSlug(slug, cfg);
+    if (bad) return fail(bad);
+    if (requireGithub && !githubUser && !user.isAdmin) return fail('Connect your GitHub account first (the button above), so you and your Claude can work on the app.');
+    if (await registry.get(slug)) return fail(`There's already an app called ${slug}. Pick another name.`);
+    const all = await registry.all();
+    if (!user.isAdmin && all.filter((a) => a.createdBy === user.email).length >= cfg.maxAppsPerUser) {
+      return fail(`You already have ${cfg.maxAppsPerUser} apps. Ask an admin to remove one you no longer need.`);
+    }
+    try {
+      if (await github.getRepo(cfg.githubOwner, slug)) return fail(`A GitHub repo called ${slug} already exists. Pick another name.`);
+    } catch (e) {
+      return fail(`Couldn't check GitHub: ${e.message}`);
+    }
+
+    const app = provisioner.newApp({ slug, name: String(form.name).trim().slice(0, 60), description, githubUser, user });
+    await registry.put(app);
+    provisioner.run(app); // runs in the background; the page refreshes until it's done
+    return { app };
+  }
+
+  // need: 'edit' (owner, editors, admins), 'manage' (owner, admins) or 'admin'.
+  async function ownedApp(res, user, slug, need = 'manage') {
+    const app = await registry.get(slug);
+    // An app the person can't see is treated as not there at all.
+    if (!app || !canSee(app, user)) {
+      sendError(res, user, 'Not found', 'No app by that name.', 404);
+      return null;
+    }
+    const allowed = need === 'admin' ? user.isAdmin : need === 'edit' ? editors.canEdit(app, user) : editors.canManage(app, user);
+    if (!allowed) {
+      const who = need === 'admin' ? 'an admin' : need === 'edit' ? 'the app\'s owner or editors, or an admin' : 'the app\'s owner or an admin';
+      sendError(res, user, 'Not allowed', `Only ${who} can do that.`, 403);
+      return null;
+    }
+    return app;
+  }
+
+  async function adminChecks() {
+    const checks = {};
+    try {
+      const v = await withTimeout(coolify.version(), 5000);
+      checks.coolifyVersion = typeof v === 'string' ? v : v?.raw || JSON.stringify(v);
+      const grab = async (fn) => { try { return await fn(); } catch (e) { return e.message; } };
+      [checks.projects, checks.servers, checks.githubApps] = await Promise.all([
+        grab(coolify.listProjects), grab(coolify.listServers), grab(coolify.listGithubApps),
+      ]);
+    } catch (e) {
+      checks.coolifyError = `Can't reach Coolify: ${e.message}`;
+    }
+    checks.storage = await databases.status();
+    if (checks.storage.ok) {
+      checks.storage.backup = await databases.lastBackup();
+      const owners = Object.fromEntries((await registry.all()).filter((a) => a.database).map((a) => [a.database.name, a.slug]));
+      for (const d of checks.storage.databases) d.app = owners[d.name] || null;
+    }
+    try {
+      checks.members = await withTimeout(editors.syncMembers(), 15000);
+      checks.basePermission = await withTimeout(github.orgBasePermission(cfg.githubOwner), 5000);
+    } catch (e) {
+      checks.membersError = e.message;
+    }
+    checks.traefikDir = await gate.proxyFolderReady();
+    checks.verifyAddress = gate.verifyAddress?.();
+    checks.protection = [];
+    for (const app of await registry.all()) {
+      if (!app.coolifyUuid) continue;
+      const row = { slug: app.slug, url: app.url, route: await gate.routeExists(app.slug) };
+      if (app.open?.paths?.length) {
+        row.open = { paths: app.open.paths, closed: app.open.closed || null };
+        try {
+          row.open.check = await withTimeout(provisioner.checkOpen(app), 8000);
+        } catch (e) {
+          row.open.check = { ok: false, reason: e.message };
+        }
+      }
+      try {
+        const info = await withTimeout(coolify.getApp(app.coolifyUuid), 4000);
+        row.fqdn = String(info?.fqdn || '').trim();
+      } catch (e) {
+        row.error = e.message;
+      }
+      checks.protection.push(row);
+    }
+    try {
+      const [o, r] = cfg.githubTemplate.split('/');
+      const repo = await github.getRepo(o, r);
+      checks.template = !repo ? `${cfg.githubTemplate} not found (or the token can't see it)` : repo.is_template ? true : `${cfg.githubTemplate} exists but isn't marked as a template (Settings → Template repository)`;
+      if (checks.template !== true && github.diagnose) {
+        const d = await github.diagnose(cfg.githubOwner);
+        checks.template += ` — token belongs to ${d.login || '?'}${d.loginError ? ` (${d.loginError})` : ''}; repos it can see in ${cfg.githubOwner}: ${d.repos ? (d.repos.join(', ') || 'none') : d.reposError}`;
+      }
+    } catch (e) {
+      checks.template = e.message;
+    }
+    return checks;
+  }
+
+  async function handle(req, res) {
+    const url = new URL(req.url, cfg.publicUrl);
+    const p = url.pathname;
+
+    if (p === '/health') {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      return res.end('ok');
+    }
+
+    // The site's icon (SITE_ICON), for the header and the browser tab. Only that one file.
+    if (cfg.siteIcon && (p === '/icon.svg' || p === '/favicon.ico') && req.method === 'GET') {
+      try {
+        const file = p === '/icon.svg' ? cfg.siteIcon : cfg.siteIcon.replace(/-icon\.svg$/i, '-favicon.ico');
+        const data = await fs.readFile(new URL(`../public/${file}`, import.meta.url));
+        res.writeHead(200, { 'content-type': p === '/icon.svg' ? 'image/svg+xml' : 'image/x-icon', 'cache-control': 'public, max-age=86400', 'x-content-type-options': 'nosniff' });
+        return res.end(data);
+      } catch {
+        res.writeHead(404, { 'content-type': 'text/plain' });
+        return res.end('No icon');
+      }
+    }
+
+    // --- sign-in ---
+    // Traefik asks this about every request to every app (the eWATER sign-in gate).
+    if (p === '/_gate/verify') return gate.verify(req, res);
+
+    if (p === '/auth/login' && req.method === 'GET') {
+      const state = randomId();
+      const nonce = randomId();
+      const next = safePath(url.searchParams.get('next') || '/');
+      return redirect(res, google.authUrl({ state, nonce }), {
+        'set-cookie': cookie(LOGIN_COOKIE, sign(secret, { state, nonce, next }, 600), { maxAge: 600, secure }),
+      });
+    }
+    if (p === '/auth/callback' && req.method === 'GET') {
+      const pending = unsign(secret, parseCookies(req.headers.cookie)[LOGIN_COOKIE]);
+      const clear = cookie(LOGIN_COOKIE, '', { maxAge: 0, secure });
+      if (!pending || url.searchParams.get('state') !== pending.state) {
+        return send(res, 400, loginPage({ cfg, error: 'Sign-in expired. Please try again.' }), { 'set-cookie': clear });
+      }
+      if (url.searchParams.get('error')) {
+        return send(res, 400, loginPage({ cfg, error: 'Sign-in was cancelled.' }), { 'set-cookie': clear });
+      }
+      try {
+        const profile = await google.exchange(url.searchParams.get('code'), pending.nonce);
+        const session = sign(secret, { ...profile, sid: randomId() }, SESSION_HOURS * 3600);
+        return redirect(res, safePath(pending.next || '/'), { 'set-cookie': [clear, cookie(SESSION_COOKIE, session, { maxAge: SESSION_HOURS * 3600, secure })] });
+      } catch (e) {
+        return send(res, e.forbidden ? 403 : 400, loginPage({ cfg, error: e.message }), { 'set-cookie': clear });
+      }
+    }
+
+    // --- the connector (an AI tool, not a browser): sign-in details, tokens, and /mcp ---
+    const sendJson = (status, body, headers = {}) => {
+      res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers });
+      res.end(JSON.stringify(body));
+    };
+    if (req.method === 'GET' && (p === '/.well-known/oauth-authorization-server' || p === '/.well-known/oauth-authorization-server/mcp')) return sendJson(200, oauth.metadata());
+    if (req.method === 'GET' && (p === '/.well-known/oauth-protected-resource' || p === '/.well-known/oauth-protected-resource/mcp')) return sendJson(200, oauth.resourceMetadata());
+    if (p === '/oauth/register' && req.method === 'POST') {
+      let body = null;
+      try {
+        body = JSON.parse(await readBody(req, 16 * 1024));
+      } catch { /* answered below */ }
+      const r = await oauth.register(body);
+      return sendJson(r.status, r.body);
+    }
+    if (p === '/oauth/token' && req.method === 'POST') {
+      const r = await oauth.token(await readForm(req));
+      return sendJson(r.status, r.body);
+    }
+    if (p === '/mcp') {
+      if (req.method !== 'POST') {
+        res.writeHead(405, { allow: 'POST' });
+        return res.end();
+      }
+      const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '')?.[1];
+      const who = bearer ? await oauth.verify(bearer) : null;
+      if (!who) {
+        return sendJson(401, { error: 'invalid_token', error_description: 'Sign in to use the App Factory connector.' }, {
+          'www-authenticate': `Bearer realm="App Factory", resource_metadata="${cfg.publicUrl}/.well-known/oauth-protected-resource/mcp"${bearer ? ', error="invalid_token"' : ''}`,
+        });
+      }
+      return connector.handle(req, res, { ...who, isAdmin: cfg.adminEmails.includes(who.email) });
+    }
+
+    const user = currentUser(req);
+    if (!user) {
+      if (req.method === 'GET' && p === '/') return send(res, 200, loginPage({ cfg }));
+      // An AI tool sent them here to connect: sign in first, then come back to the question.
+      if (req.method === 'GET' && p === '/oauth/authorize') return redirect(res, `/auth/login?next=${encodeURIComponent(url.pathname + url.search)}`);
+      if (req.method === 'GET' && p === '/gate/login') return redirect(res, `/auth/login?next=${encodeURIComponent(url.pathname + url.search)}`);
+      return redirect(res, '/');
+    }
+
+    // Signed in to App Factory: send them on to the app they were trying to open.
+    if (p === '/gate/login' && req.method === 'GET') {
+      const to = await gate.loginRedirect(user, url.searchParams);
+      if (!to) return sendError(res, user, 'Unknown app', 'That address isn\'t an App Factory app.', 404);
+      res.writeHead(302, { location: to, 'cache-control': 'no-store' });
+      return res.end();
+    }
+
+    // Every POST needs the per-session CSRF token.
+    let form = {};
+    if (req.method === 'POST') {
+      // A guardrail is a whole document, so those forms may be bigger.
+      form = await readForm(req, p === '/admin/guardrails/save' ? 400 * 1024 : undefined);
+      if (form.csrf !== user.csrf) return sendError(res, user, 'Expired form', 'That page was out of date. Go back, refresh and try again.', 403);
+    }
+
+    if (p === '/auth/logout' && req.method === 'POST') {
+      return redirect(res, '/', { 'set-cookie': cookie(SESSION_COOKIE, '', { maxAge: 0, secure }) });
+    }
+    if (p === '/' && req.method === 'GET') {
+      return renderHome(res, user, { notice: url.searchParams.get('linked') ? `Your GitHub account is connected. GitHub has emailed you an invitation to join ${cfg.githubOwner}, and one for each app you've been added to: accept them to start.` : null });
+    }
+    if (p === '/apps' && req.method === 'POST') return createAppHandler(req, res, user, form);
+
+    // An AI tool asks to act as this person. They see who is asking and tap Allow or Cancel.
+    if (p === '/oauth/authorize' && (req.method === 'GET' || req.method === 'POST')) {
+      const q = req.method === 'GET' ? Object.fromEntries(url.searchParams) : form;
+      const request = await oauth.checkAuthorize(q);
+      if (request.fatal) return sendError(res, user, 'Can\'t connect', request.fatal, 400);
+      if (request.redirect) return redirect(res, request.redirect);
+      if (req.method === 'GET') return send(res, 200, connectPage({ user, cfg, request, q }), { 'cache-control': 'no-store' });
+      return redirect(res, form.decision === 'allow' ? oauth.approve(request, user) : oauth.deny(request));
+    }
+    if (p === '/connector/disconnect' && req.method === 'POST') {
+      await oauth.disconnect(user.email);
+      return renderHome(res, user, { notice: 'Your AI tools are disconnected from App Factory. Connect again whenever you like.' });
+    }
+
+    // Connect GitHub: the person signs in to GitHub to prove the account is theirs.
+    if (p === '/github/connect' && req.method === 'GET') {
+      if (!ghOAuth.configured()) return sendError(res, user, 'Not set up yet', 'GitHub sign-in isn\'t set up in App Factory yet. Ask an admin.', 503);
+      const state = randomId();
+      return redirect(res, ghOAuth.authorizeUrl(state), {
+        'set-cookie': cookie(GH_COOKIE, sign(secret, { state, email: user.email }, 600), { maxAge: 600, secure }),
+      });
+    }
+    if (p === '/github/callback' && req.method === 'GET') {
+      const pending = unsign(secret, parseCookies(req.headers.cookie)[GH_COOKIE]);
+      if (!pending || pending.email !== user.email || url.searchParams.get('state') !== pending.state) {
+        return renderHome(res, user, { error: 'GitHub sign-in expired or didn\'t match. Please try Connect GitHub again.', status: 400 });
+      }
+      if (url.searchParams.get('error')) return renderHome(res, user, { error: 'GitHub sign-in was cancelled.', status: 400 });
+      try {
+        const who = await ghOAuth.identify(url.searchParams.get('code'));
+        const err = await editors.linkVerified(user, who);
+        if (err) return renderHome(res, user, { error: err, status: 400 });
+      } catch (e) {
+        return renderHome(res, user, { error: e.message, status: 502 });
+      }
+      return redirect(res, '/?linked=1', { 'set-cookie': cookie(GH_COOKIE, '', { maxAge: 0, secure }) });
+    }
+
+    const rv = p.match(/^\/apps\/([a-z0-9-]+)\/review\/(on|off|approve|update)$/);
+    if (rv && req.method === 'POST') {
+      const [, slug, action] = rv;
+      const app = await ownedApp(res, user, slug, action === 'update' ? 'edit' : 'manage');
+      if (!app) return;
+      if (action !== 'update' && !canPublish(app, user)) {
+        return sendError(res, user, 'Not allowed', `Access to ${app.name} is limited, so only its owner (${app.createdBy}) can decide what goes live.`, 403);
+      }
+      try {
+        if (action === 'on') await review.enable(app, user);
+        if (action === 'off') await review.disable(app);
+        if (action === 'update') await review.update(app, String(form.branch || ''));
+        if (action === 'approve') {
+          const { done } = await review.approve(app, String(form.branch || ''), user);
+          done.catch((e) => (deps.log || console).error?.(`[review] ${e.message}`));
+        }
+      } catch (e) {
+        if (action === 'approve' || action === 'update' || e.conflict) return renderHome(res, user, { error: `${app.name}: ${e.message}`, status: 400 });
+        return sendError(res, user, 'That didn\'t work', e.message, 502);
+      }
+      return redirect(res, `/#app-${app.slug}`);
+    }
+
+    // Shared storage: give the app its own database. Turning it on again repairs it.
+    const st = p.match(/^\/apps\/([a-z0-9-]+)\/storage$/);
+    if (st && req.method === 'POST') {
+      const app = await ownedApp(res, user, st[1], 'manage');
+      if (!app) return;
+      const r = await ops.enableStorage(app, user);
+      if (r.error) return renderHome(res, user, { error: r.error, status: 400 });
+      return redirect(res, `/#app-${app.slug}`);
+    }
+
+    // Who can open the app: everyone at eWATER, chosen people, or only the owner.
+    const ac = p.match(/^\/apps\/([a-z0-9-]+)\/access$/);
+    if (ac && req.method === 'POST') {
+      const app = await ownedApp(res, user, ac[1], 'manage');
+      if (!app) return;
+      const r = await ops.setAccess(app, user, form.mode, form.emails);
+      if (r.error) return renderHome(res, user, { error: r.error, status: 400 });
+      return redirect(res, `/#app-${app.slug}`);
+    }
+
+    // Open paths: parts of an app that skip eWATER sign-in (Claude connectors, webhooks).
+    // Only an admin can open paths; the owner can also close them.
+    const op = p.match(/^\/apps\/([a-z0-9-]+)\/open-paths$/);
+    if (op && req.method === 'POST') {
+      const app = await ownedApp(res, user, op[1], 'manage');
+      if (!app) return;
+      const parsed = parseOpenPaths(form.paths);
+      if (parsed.error) return renderHome(res, user, { error: `${app.name}: ${parsed.error}`, status: 400 });
+      if (parsed.paths.length && !user.isAdmin) return sendError(res, user, 'Not allowed', 'Only an admin can open paths. Owners can close them.', 403);
+      if (provisioner.isRunning(app.slug)) return renderHome(res, user, { error: `${app.name}: a build or check is running. Try again when it has finished.`, status: 400 });
+      if (parsed.paths.length) {
+        // Stored closed; the paths open once the app has passed its check.
+        app.open = { paths: parsed.paths, by: user.email, at: new Date().toISOString(), closed: 'Waiting for the check that the app guards these paths itself' };
+      } else {
+        app.open = null;
+      }
+      await registry.put(app);
+      if (parsed.paths.length && app.coolifyUuid) provisioner.run(app);
+      return redirect(res, `/#app-${app.slug}`);
+    }
+
+    const em = p.match(/^\/apps\/([a-z0-9-]+)\/editors\/(add|remove)$/);
+    if (em && req.method === 'POST') {
+      const app = await ownedApp(res, user, em[1], 'manage');
+      if (!app) return;
+      try {
+        const err = em[2] === 'add' ? await editors.add(app, form.email, user) : await editors.remove(app, form.email);
+        if (err) return renderHome(res, user, { error: `${app.name}: ${err}`, status: 400 });
+      } catch (e) {
+        return sendError(res, user, 'That didn\'t work', e.message, 502);
+      }
+      return redirect(res, `/#app-${app.slug}`);
+    }
+
+    const m = p.match(/^\/apps\/([a-z0-9-]+)\/(retry|redeploy|delete)$/);
+    if (m && req.method === 'POST') {
+      const [, slug, action] = m;
+      const app = await ownedApp(res, user, slug, action === 'delete' ? 'admin' : 'edit');
+      if (!app) return;
+      try {
+        if (action === 'retry') provisioner.run(app);
+        if (action === 'redeploy' && app.coolifyUuid) {
+          if (provisioner.isRunning(app.slug)) return redirect(res, '/');
+          provisioner.run(app, { rebuild: true }); // rebuilds, then re-checks before marking it live
+        }
+        if (action === 'delete') {
+          // The admin must have typed the app's name, so the wrong app can't be removed by a slip.
+          if (String(form.confirm || '').trim() !== app.name) {
+            return renderHome(res, user, { error: `${app.name} was not removed. To remove it, type its name exactly: ${app.name}`, status: 400 });
+          }
+          if (app.coolifyUuid) {
+            try {
+              await coolify.deleteApp(app.coolifyUuid);
+            } catch (e) {
+              if (e.status !== 404) throw e;
+            }
+          }
+          await gate.removeRoute(slug);
+          // The repo is deleted for good. If GitHub refuses, the app stays listed with the error,
+          // and removing it again picks up from here.
+          if (app.repo) await github.deleteRepo(cfg.githubOwner, app.repo);
+          await registry.remove(slug);
+        }
+      } catch (e) {
+        return sendError(res, user, 'That didn\'t work', e.message, 502);
+      }
+      return redirect(res, '/');
+    }
+
+    // Guardrails and templates: what every AI building apps here is told to follow.
+    if (p === '/admin/guidance' || p.startsWith('/admin/guardrails/') || p.startsWith('/admin/templates/')) {
+      if (!user.isAdmin) return sendError(res, user, 'Not allowed', 'Admins only.', 403);
+      const show = async (extra = {}, status = 200) => {
+        const sources = await guidance.listSources();
+        const files = {};
+        for (const s of sources) files[s.id] = (await guidance.listFiles(s.id))?.files || [];
+        const guardrails = [];
+        for (const g of await guidance.listGuardrails()) guardrails.push({ ...g, text: (await guidance.readGuardrail(g.name)).text });
+        return send(res, status, guidancePage({ user, cfg, guardrails, sources, files, ...extra }));
+      };
+      if (req.method === 'GET' && p === '/admin/guidance') return show({ notice: url.searchParams.get('saved') ? 'Saved.' : null });
+      if (req.method !== 'POST') return sendError(res, user, 'Not found', 'There is nothing here.', 404);
+      let r = {};
+      if (p === '/admin/guardrails/save') r = await guidance.saveGuardrail(form.name, form.content);
+      else if (p === '/admin/guardrails/delete') await guidance.removeGuardrail(String(form.name || ''));
+      else if (p === '/admin/templates/add') r = await guidance.addSource({ name: form.name, url: form.url, username: form.username, token: form.token }, user.email);
+      else if (p === '/admin/templates/sync') r = await guidance.sync(String(form.id || ''));
+      else if (p === '/admin/templates/delete') await guidance.removeSource(String(form.id || ''));
+      else return sendError(res, user, 'Not found', 'There is nothing here.', 404);
+      // A repo that was added but couldn't be fetched is kept in the list with its error.
+      if (r.error && !r.id) return show({ error: r.error, form: p === '/admin/guardrails/save' ? { name: form.name, content: form.content } : { tname: form.name, url: String(form.url || '').replace(/\/\/[^@/]*@/, '//'), username: form.username } }, 400);
+      (deps.log || console).info?.(`[guidance] ${user.email} ${p.replace('/admin/', '')} ${form.name || form.id || ''}`);
+      return redirect(res, '/admin/guidance?saved=1');
+    }
+
+    if (p === '/admin' && req.method === 'GET') {
+      if (!user.isAdmin) return sendError(res, user, 'Not allowed', 'Admins only.', 403);
+      return send(res, 200, adminPage({ user, cfg, missing: missingSettings(cfg), checks: await adminChecks() }));
+    }
+
+    return sendError(res, user, 'Not found', 'There is nothing here.', 404);
+  }
+
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((e) => {
+      (deps.log || console).error?.(e);
+      if (!res.headersSent) send(res, e.status || 500, errorPage({ title: 'Something went wrong', message: e.status ? e.message : 'Unexpected error. Try again.' }).html);
+      else res.end();
+    });
+  });
+  server.resume = async () => {
+    // Rewrites the proxy's sign-in check with this container's current internal address.
+    await gate.healAll?.();
+    (deps.log || console).info?.(`[gate] proxy asks ${gate.verifyAddress?.()}`);
+    await provisioner.resume?.();
+    // Bring the copies of the admins' template repos up to date, now and once a day.
+    guidance.syncAll().catch((e) => (deps.log || console).error?.(`[guidance] ${e.message}`));
+    setInterval(() => guidance.syncAll().catch(() => {}), 24 * 3600 * 1000).unref();
+    // People who connected GitHub before App Factory added members: invite them now.
+    editors.syncMembers().catch((e) => (deps.log || console).error?.(`[editors] ${e.message}`));
+  };
+  return server;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const cfg = loadConfig();
+  if (cfg.sessionSecret.length < 32) {
+    console.error('SESSION_SECRET must be set to at least 32 random characters.');
+    process.exit(1);
+  }
+  const missing = missingSettings(cfg);
+  if (missing.length) console.warn(`App Factory is missing settings: ${missing.join(', ')}`);
+  const server = createApp(cfg);
+  server.listen(cfg.port, () => {
+    console.log(`App Factory on :${cfg.port} (${cfg.publicUrl})`);
+    server.resume();
+  });
+}

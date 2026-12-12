@@ -1,0 +1,449 @@
+// Turns "tap_placement" into a live app: GitHub repo from the template,
+// collaborator access, an APP.md brief for Claude, and a Coolify app on
+// https://tap-placement.<APPS_DOMAIN> that redeploys on every push to main.
+// Apps never get a public address of their own: the only way in is App Factory's
+// eWATER Google sign-in gate (see gate.js). An app is only marked ready once its
+// build has finished, it answers /health, and its public address demands sign-in.
+// Each step is recorded, so a failed run can be retried from where it stopped.
+import { isPublicApp } from './gate.js';
+
+export function toSlug(input) {
+  return String(input || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_.]+/g, '-')
+    .replace(/[^a-z0-9-]/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+export function validateSlug(slug, cfg) {
+  if (slug.length < 3) return 'The name needs at least 3 letters or numbers.';
+  if (slug.length > 40) return 'Keep the name to 40 characters or fewer.';
+  if (!/^[a-z]/.test(slug)) return 'The name must start with a letter.';
+  if (cfg.reservedNames.has(slug)) return `"${slug}" is reserved. Pick another name.`;
+  // sslip.io and nip.io addresses carry the server's IP in the name (app.164.90.200.203.sslip.io),
+  // and they read a number before it as part of the IP: test-2.164.90.200.203 resolves to
+  // 2.164.90.200, someone else's server. So no name may end in "-<number>" there.
+  if (/^\d+[.-]\d+[.-]\d+[.-]\d+\./.test(cfg.appsDomain || '') && /-\d+$/.test(slug)) {
+    const base = slug.replace(/-(\d+)$/, '$1');
+    return `On this server's web address a name can't end in a hyphen and a number ("${slug.match(/-\d+$/)[0]}"), because the address would point at a different server. Try "${base}" instead.`;
+  }
+  return null;
+}
+
+export const GITHUB_USER_RE = /^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/i;
+
+export function appUrl(cfg, slug) {
+  return `https://${slug}.${cfg.appsDomain}`;
+}
+
+function appBrief(app, cfg) {
+  const org = cfg.orgName || 'eWATER';
+  const account = cfg.allowedEmails?.length ? 'their Google account' : `their ${org} Google account`;
+  const everyone = cfg.allowedEmails?.length ? 'everyone who can sign in to App Factory' : `every member of ${org} staff`;
+  const publicNote = cfg.publicApps
+    ? `\nThe owner can also make the app **public**: then anyone on the web can open it with no sign-in, and \`X-Auth-Email\` is empty unless the visitor chose to sign in at \`/_af/login\`. Write the app so it still works, and still protects anything private, when \`X-Auth-Email\` is empty.\n`
+    : '';
+  return `# ${app.name}
+
+This file was written by ${org} App Factory when the app was created. Claude: read it with CLAUDE.md before you start.
+
+| | |
+|---|---|
+| Live URL | ${app.url} |
+| Requested by | ${app.createdBy} |
+| Created | ${app.createdAt.slice(0, 10)} |
+
+## What it is for
+
+${app.description || '_Not described yet. Ask the person what the app should do, then write the answer here._'}
+
+## Sign-in (already done for you)
+
+Everyone who opens ${app.url} has already signed in with ${account}; App Factory's gate does that in front of the app, and it can't be turned off from this repo.
+By default ${everyone} can open the app. Its owner can limit that in App Factory, to themselves or to chosen people; the gate then turns everyone else away before they reach this code.
+${publicNote}Don't build a login page. To know who is using the app, read the \`X-Auth-Email\` request header (and \`X-Auth-Name\`, URL-encoded). \`/_af/logout\` signs them out of this app.
+
+A GET request must never change data. Browsers, link previews and the owner's AI (through App Factory's connector, which can open any path of the app with GET to check it) all make GET requests freely. Use POST, PUT or DELETE for anything that saves, sends or deletes.
+
+## Data that has to last, or be shared
+
+The app's own disk is wiped on every deploy, and anything kept in the browser is seen by one person only. For data that several people see or edit, the owner turns on **Shared storage** on the app's card in App Factory. The app then has its own Postgres database, backed up every night, and its address is in the \`DATABASE_URL\` environment variable.
+
+- If \`DATABASE_URL\` is not set, storage is off: say so, and ask the person to turn it on. Don't fall back to files or to another database.
+- Create the tables the app needs when it starts (\`CREATE TABLE IF NOT EXISTS\`), and change them with care: the data is real.
+- Record who changed what from \`X-Auth-Email\`, and don't let one person's save silently overwrite another's.
+- Never print \`DATABASE_URL\` or put it in the repo.
+
+## Callers that can't sign in (Claude connectors, webhooks)
+
+Claude's servers, and other machines, can't do a Google sign-in, so an MCP connector or webhook behind the gate won't work as it is. An App Factory admin can open named paths of this app, usually \`/mcp\` and \`/.well-known\`; the app's card in App Factory lists the ones that are open. Nothing in this repo can open a path.
+
+- Requests to an open path arrive with no sign-in and with \`X-Auth-Email\` empty. Your code must check their credentials itself (for an MCP connector, an OAuth bearer token) and answer 401 with a \`WWW-Authenticate\` header when they are missing or wrong.
+- App Factory checks this on every deploy it runs: an open path (other than \`/.well-known\`) that answers a request with no credentials with a success is closed again.
+- Keep pages a person opens in a browser, such as an OAuth \`/authorize\` screen, on paths that are not open. They then stay behind sign-in and get \`X-Auth-Email\`.
+
+## How it ships
+
+Every push to \`main\` is built from the \`Dockerfile\` and deployed to ${app.url} within a couple of minutes.
+The app must listen on port ${cfg.appPort} and answer \`GET /health\` with status 200, or the deploy is marked unhealthy.
+`;
+}
+
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Plain-English reason for a failed request to the app's own address.
+function describeFetchError(e) {
+  const code = e?.cause?.code || e?.code || '';
+  if (/CERT|SSL|TLS|SELF_SIGNED|ALTNAME/i.test(code)) return 'the HTTPS certificate is not issued yet';
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return 'its web address does not resolve (check DNS)';
+  if (code === 'ECONNREFUSED') return 'the server refused the connection';
+  if (e?.name === 'TimeoutError' || e?.name === 'AbortError') return 'it did not answer within 10 seconds';
+  return e?.message || 'unknown error';
+}
+
+// Check 1: the app itself answers /health, reached directly on Coolify's
+// internal network (the public address needs sign-in, so it can't be used here).
+export function makeInternalCheck(cfg) {
+  return async (app) => {
+    const url = `http://${app.coolifyUuid}:${cfg.appPort}/health`;
+    try {
+      const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(10000) });
+      if (res.status === 200) return { ok: true };
+      return { ok: false, reason: `the app's /health answered ${res.status} instead of 200` };
+    } catch (e) {
+      const code = e?.cause?.code || '';
+      if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return { ok: false, reason: 'the app container isn\'t running yet' };
+      if (code === 'ECONNREFUSED') return { ok: false, reason: `nothing is listening on port ${cfg.appPort} inside the app yet` };
+      return { ok: false, reason: describeFetchError(e) };
+    }
+  };
+}
+
+// Check 2: the public address is protected. A visitor with no sign-in must be
+// sent to App Factory's login, never shown the app. A public app (PUBLIC_APPS) shows
+// itself to everyone, so for it the check asks the gate's own /_af/login instead: only
+// App Factory's route answers that, so a redirect to sign-in proves the route is ours.
+export function makeGateCheck(cfg) {
+  const loginPrefix = `${cfg.publicUrl.replace(/\/$/, '')}/gate/login`;
+  return async (app) => {
+    try {
+      const probe = isPublicApp(app, cfg) ? '/_af/login' : '/';
+      const res = await fetch(`${app.url}${probe}`, { redirect: 'manual', signal: AbortSignal.timeout(10000) });
+      const loc = res.headers.get('location') || '';
+      if ((res.status === 302 || res.status === 303 || res.status === 307) && loc.startsWith(loginPrefix)) return { ok: true };
+      if (res.status >= 200 && res.status < 300) return { ok: false, unprotected: true, reason: 'the public address showed the app WITHOUT asking for sign-in' };
+      if (res.status === 404) return { ok: false, reason: 'the proxy has not picked up the app\'s protected route yet' };
+      return { ok: false, reason: `the public address answered ${res.status}${loc ? ' → ' + loc : ''} instead of sending visitors to sign-in` };
+    } catch (e) {
+      return { ok: false, reason: describeFetchError(e) };
+    }
+  };
+}
+
+// Check 3: paths an admin has opened (no eWATER sign-in) are guarded by the app itself.
+// Asked directly on Coolify's internal network, with no credentials: the app must not
+// answer with a success. /.well-known is exempt, because it holds public metadata.
+export function makeOpenCheck(cfg) {
+  return async (app) => {
+    const results = [];
+    for (const p of app.open?.paths || []) {
+      try {
+        const res = await fetch(`http://${app.coolifyUuid}:${cfg.appPort}${p}`, { redirect: 'manual', signal: AbortSignal.timeout(10000) });
+        await res.body?.cancel().catch(() => {});
+        const isPublic = p === '/.well-known' || p.startsWith('/.well-known/');
+        results.push({ path: p, status: res.status, ok: isPublic || res.status < 200 || res.status >= 300 });
+      } catch (e) {
+        results.push({ path: p, ok: false, error: describeFetchError(e) });
+      }
+    }
+    const exposed = results.find((r) => r.status && !r.ok);
+    if (exposed) return { ok: false, exposed: true, results, reason: `${exposed.path} answered ${exposed.status} to a request with no credentials` };
+    const down = results.find((r) => r.error);
+    if (down) return { ok: false, results, reason: `couldn't check ${down.path}: ${down.error}` };
+    return { ok: true, results };
+  };
+}
+
+const ACTIVE = new Set(['queued', 'provisioning', 'building', 'checking']);
+export const isActive = (app) => ACTIVE.has(app.status);
+
+export function createProvisioner({
+  cfg,
+  github,
+  coolify,
+  registry,
+  gate,
+  guidance = null,
+  log = console,
+  checkInternal = makeInternalCheck(cfg),
+  checkGate = makeGateCheck(cfg),
+  checkOpen = makeOpenCheck(cfg),
+  sleep = sleepMs,
+  pollMs = 5000,
+  buildTimeoutMs = 20 * 60 * 1000,
+  healthTimeoutMs = 10 * 60 * 1000,
+  now = () => Date.now(),
+}) {
+  const running = new Set();
+
+  // Wait for the newest Coolify deployment to finish. Starts one if none appears, or if asked to.
+  async function waitForBuild(app, save, { forceStart }) {
+    // The deployment for this build: the one we were told about, or else the newest one
+    // created since this build started (so an older failed build isn't mistaken for it).
+    const current = async () => {
+      const r = await coolify.listDeployments(app.coolifyUuid);
+      const list = Array.isArray(r) ? r : r?.deployments || [];
+      if (app.deploymentUuid) return list.find((x) => x.deployment_uuid === app.deploymentUuid) || null;
+      const since = app.buildStartedAt ? Date.parse(app.buildStartedAt) - 120000 : 0;
+      return list.find((x) => !x.created_at || Date.parse(x.created_at) >= since) || null;
+    };
+    const start = async () => {
+      const r = await coolify.redeploy(app.coolifyUuid);
+      app.deploymentUuid = r?.deployment_uuid || null;
+      app.buildStartedAt = new Date(now()).toISOString();
+      await save();
+    };
+
+    if (forceStart) await start();
+    const began = now();
+    let startedOurselves = forceStart;
+    for (;;) {
+      const mine = await current();
+      const status = String(mine?.status || '');
+      if (mine && !app.deploymentUuid && mine.deployment_uuid) {
+        app.deploymentUuid = mine.deployment_uuid;
+        await save();
+      }
+      if (status === 'finished') return;
+      if (status === 'failed' || status.startsWith('cancelled')) {
+        app.needsRebuild = true;
+        throw new Error(`The build ${status === 'failed' ? 'failed' : 'was cancelled'}. Open this app in Coolify → Deployments to see the log, fix the code (or ask Claude to), push, then tap Retry.`);
+      }
+      // No deployment showed up within a minute of creating the app: start one.
+      if (!mine && !startedOurselves && now() - began > 60000) {
+        await start();
+        startedOurselves = true;
+      }
+      if (now() - began > buildTimeoutMs) {
+        throw new Error(`The build was still running after ${Math.round(buildTimeoutMs / 60000)} minutes. Check Deployments in Coolify, then tap Retry.`);
+      }
+      await sleep(pollMs);
+    }
+  }
+
+  // Wait until the app answers /health inside, and its public address demands sign-in.
+  async function waitForChecks(app, save) {
+    const began = now();
+    let lastReason = '';
+    let exitedSince = null;
+    for (;;) {
+      const inner = await checkInternal(app);
+      const outer = inner.ok ? await checkGate(app) : null;
+      let open = null;
+      if (inner.ok && outer.ok) {
+        // Open paths stay open only while the app itself turns away callers with no credentials.
+        open = app.open?.paths?.length ? await checkOpen(app) : { ok: true };
+        if (open.ok) {
+          if (app.open?.closed) {
+            app.open.closed = null;
+            await save();
+          }
+          return;
+        }
+        if (open.exposed) {
+          app.open.closed = open.reason;
+          await save();
+          throw new Error(`${open.reason}, so App Factory has closed this app's open paths; they need sign-in again. Make the app answer 401 there unless the caller sends valid credentials, push, then tap Retry.`);
+        }
+      }
+      lastReason = !inner.ok ? inner.reason : !outer.ok ? outer.reason : open.reason;
+      app.checkNote = `Waiting: ${lastReason}`;
+      await save();
+
+      // If the container has stopped for over a minute, it crashed: fail fast.
+      try {
+        const info = await coolify.getApp(app.coolifyUuid);
+        const s = String(info?.status || '');
+        if (s.startsWith('exited') || s.startsWith('restarting')) {
+          exitedSince ??= now();
+          if (now() - exitedSince > 60000) {
+            throw new Error(`The build finished but the app keeps stopping (${s}). Open it in Coolify → Logs to see why, fix it, push, then tap Retry.`);
+          }
+        } else exitedSince = null;
+      } catch (e) {
+        if (e.message.startsWith('The build finished')) throw e;
+      }
+
+      if (now() - began > healthTimeoutMs) {
+        const where = inner.ok ? `${app.url} isn't safely reachable` : `the app's /health isn't answering`;
+        throw new Error(`The build finished, but after ${Math.round(healthTimeoutMs / 60000)} minutes ${where}: ${lastReason}. Tap Retry to check again.`);
+      }
+      await sleep(pollMs);
+    }
+  }
+
+  // Make sure the only way in is the sign-in gate: no Coolify address, plus our route file.
+  async function secure(app, save) {
+    // Never take away an app's old address until its protected route can actually work.
+    const ready = await gate.proxyFolderReady();
+    if (ready !== true) throw new Error(`App Factory can't put the sign-in gate in front of this app yet: ${ready}. See the Admin page.`);
+    let rebuild = false;
+    if (!app.steps.privateContainer) {
+      // Apps made before the gate existed: give the container a fixed name and turn off previews.
+      await coolify.updateApp(app.coolifyUuid, { is_consistent_container_name_enabled: true, is_preview_deployments_enabled: false });
+      app.steps.privateContainer = true;
+      rebuild = true;
+    }
+    await gate.writeRoute(app);
+    const info = await coolify.getApp(app.coolifyUuid);
+    if (String(info?.fqdn || '').trim()) {
+      log.info?.(`[gate] ${app.slug} had a public Coolify address (${info.fqdn}); removing it`);
+      await coolify.clearDomains(app.coolifyUuid);
+      rebuild = true;
+    }
+    app.steps.gated = true;
+    await save();
+    return rebuild;
+  }
+
+  async function run(app, { rebuild = false } = {}) {
+    if (running.has(app.slug)) return app;
+    running.add(app.slug);
+    const owner = cfg.githubOwner;
+    const save = () => registry.put(app);
+    app.steps = { repo: false, brief: false, collaborator: false, coolify: false, privateContainer: false, gated: false, built: false, healthy: false, ...app.steps };
+    try {
+      app.error = null;
+      app.checkNote = null;
+      if (!app.steps.coolify) {
+        app.status = 'provisioning';
+        await save();
+      }
+
+      if (!app.steps.repo) {
+        const existing = await github.getRepo(owner, app.repo);
+        if (existing) {
+          // Only adopt a repo we made on an earlier, interrupted attempt.
+          if (!String(existing.description || '').includes('[app-factory]')) {
+            throw new Error(`A repo called ${owner}/${app.repo} already exists. Pick another name.`);
+          }
+        } else {
+          await github.createFromTemplate({
+            owner,
+            name: app.repo,
+            description: `${app.name} — ${app.url} [app-factory]`,
+          });
+        }
+        await github.waitForBranch(owner, app.repo, 'main');
+        app.steps.repo = true;
+        await save();
+      }
+
+      if (!app.steps.brief) {
+        await github.putFile(owner, app.repo, 'APP.md', appBrief(app, cfg), 'Add APP.md brief from App Factory');
+        // eWATER's rules for every app, as they stand today (none if the admins have set none).
+        const rules = guidance ? await guidance.combined() : '';
+        if (rules) await github.putFile(owner, app.repo, 'GUARDRAILS.md', rules, `Add ${cfg.orgName || 'eWATER'} guardrails from App Factory`);
+        app.steps.brief = true;
+        await save();
+      }
+
+      if (app.githubUser && !app.steps.collaborator) {
+        await github.addCollaborator(owner, app.repo, app.githubUser);
+        app.steps.collaborator = true;
+        await save();
+      }
+
+      let forceStart = rebuild || !!app.needsRebuild;
+      if (!app.coolifyUuid) {
+        const created = await coolify.createApp({
+          name: app.slug,
+          description: `${app.name} (by ${app.createdBy}, App Factory)`,
+          repoFullName: `${owner}/${app.repo}`,
+        });
+        app.coolifyUuid = created.uuid;
+        app.deploymentUuid = created.deployment_uuid || null;
+        app.buildStartedAt = new Date(now()).toISOString();
+        app.steps.coolify = true;
+        app.steps.privateContainer = true; // created with a fixed name and no public address
+        forceStart = false; // creating it already started the first build
+        await save();
+      }
+
+      // Every run re-checks the protection, so a public address added later is removed again.
+      app.status = app.steps.built ? 'checking' : 'building';
+      await save();
+      if (await secure(app, save)) forceStart = true;
+
+      if (forceStart || !app.steps.built) {
+        app.status = 'building';
+        app.steps.built = false;
+        app.steps.healthy = false;
+        await save();
+        await waitForBuild(app, save, { forceStart });
+        app.needsRebuild = false;
+        app.steps.built = true;
+        await save();
+      }
+
+      app.status = 'checking';
+      app.steps.healthy = false;
+      await save();
+      await waitForChecks(app, save);
+      app.steps.healthy = true;
+      app.checkNote = null;
+      app.status = 'ready';
+      app.readyAt = new Date(now()).toISOString();
+      await save();
+      log.info?.(`[provision] ${app.slug} ready`);
+    } catch (e) {
+      app.status = 'failed';
+      app.error = e.message;
+      await save();
+      log.error?.(`[provision] ${app.slug} failed: ${e.message}`);
+    } finally {
+      running.delete(app.slug);
+    }
+    return app;
+  }
+
+  // Pick up apps that were mid-setup when App Factory restarted.
+  async function resume() {
+    for (const app of await registry.all()) {
+      // APPS_DOMAIN changed (e.g. moving to a real domain): give the app its new address
+      // and rewrite its protected route.
+      const want = appUrl(cfg, app.slug);
+      if (app.url !== want) {
+        log.info?.(`[provision] ${app.slug}: address ${app.url} -> ${want}`);
+        app.url = want;
+        app.steps = { ...app.steps, gated: false, healthy: false };
+        if (app.status === 'ready') app.status = 'checking';
+        await registry.put(app);
+      }
+      // Also protect and re-check apps made before the sign-in gate existed.
+      if (isActive(app) || (app.coolifyUuid && !app.steps?.gated)) run(app);
+    }
+  }
+
+  function newApp({ slug, name, description, githubUser, user }) {
+    return {
+      slug,
+      name: name || slug,
+      description: description || '',
+      repo: slug,
+      repoUrl: `https://github.com/${cfg.githubOwner}/${slug}`,
+      url: appUrl(cfg, slug),
+      githubUser: githubUser || '',
+      createdBy: user.email,
+      createdAt: new Date().toISOString(),
+      coolifyUuid: null,
+      status: 'queued',
+      error: null,
+      steps: { repo: false, brief: false, collaborator: false, coolify: false, privateContainer: false, gated: false, built: false, healthy: false },
+    };
+  }
+
+  return { run, resume, newApp, isRunning: (slug) => running.has(slug), checkOpen };
+}

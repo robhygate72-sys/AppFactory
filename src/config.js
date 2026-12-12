@@ -1,0 +1,118 @@
+// All settings come from environment variables (set them in Coolify).
+const list = (v) => (v || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+
+export function loadConfig(env = process.env) {
+  const cfg = {
+    port: Number(env.PORT || 3000),
+    publicUrl: (env.PUBLIC_URL || 'http://localhost:3000').replace(/\/$/, ''),
+    sessionSecret: env.SESSION_SECRET || '',
+    dataDir: env.DATA_DIR || './data',
+
+    // Google sign-in
+    googleClientId: env.GOOGLE_CLIENT_ID || '',
+    googleClientSecret: env.GOOGLE_CLIENT_SECRET || '',
+    allowedDomains: list(env.ALLOWED_GOOGLE_DOMAINS),
+    // Individual Google accounts allowed in, from any domain (personal Gmail included).
+    // A public App Factory lists its people here instead of, or as well as, a domain.
+    allowedEmails: list(env.ALLOWED_EMAILS),
+    adminEmails: list(env.ADMIN_EMAILS),
+    // The name shown on pages ("eWATER App Factory"). A public instance sets its own.
+    orgName: (env.ORG_NAME || 'eWATER').trim(),
+    // An icon from the repo's public/ folder, shown in the header and as the browser-tab
+    // icon, e.g. "appfactory-icon.svg". Empty: none (the eWATER pages are unchanged).
+    siteIcon: /^[a-z0-9][a-z0-9._-]*\.svg$/i.test(env.SITE_ICON || '') ? env.SITE_ICON : '',
+    // Overridable only so tests can stand in for Google.
+    googleAuthUrl: env.GOOGLE_AUTH_URL || 'https://accounts.google.com/o/oauth2/v2/auth',
+    googleTokenUrl: env.GOOGLE_TOKEN_URL || 'https://oauth2.googleapis.com/token',
+    googleJwksUrl: env.GOOGLE_JWKS_URL || 'https://www.googleapis.com/oauth2/v3/certs',
+    googleIssuers: list(env.GOOGLE_ISSUERS || 'https://accounts.google.com,accounts.google.com'),
+
+    // Apps
+    appsDomain: (env.APPS_DOMAIN || '').toLowerCase().replace(/^\*\./, ''),
+    maxAppsPerUser: Number(env.MAX_APPS_PER_USER || 10),
+    // Lets owners make an app open to anyone on the web, with no sign-in. Off by default,
+    // so the eWATER instance keeps every app behind sign-in.
+    publicApps: env.PUBLIC_APPS === 'true',
+    reservedNames: new Set(['www', 'api', 'app', 'apps', 'admin', 'coolify', 'factory', 'mail', 'smtp', 'ftp', 'dashboard', 'auth', 'login', 'status', ...list(env.RESERVED_NAMES)]),
+
+    // GitHub
+    githubToken: env.GITHUB_TOKEN || '',
+    githubOwner: env.GITHUB_OWNER || '',
+    githubTemplate: env.GITHUB_TEMPLATE_REPO || '', // owner/repo
+    githubApiUrl: (env.GITHUB_API_URL || 'https://api.github.com').replace(/\/$/, ''),
+    repoPrivate: env.GITHUB_REPO_PRIVATE !== 'false',
+    // "Connect GitHub" (a GitHub OAuth app) so people prove which account is theirs.
+    githubOAuthClientId: env.GITHUB_OAUTH_CLIENT_ID || '',
+    githubOAuthClientSecret: env.GITHUB_OAUTH_CLIENT_SECRET || '',
+    githubWebUrl: (env.GITHUB_WEB_URL || 'https://github.com').replace(/\/$/, ''),
+
+    // Coolify
+    coolifyUrl: (env.COOLIFY_URL || '').replace(/\/$/, ''),
+    coolifyToken: env.COOLIFY_TOKEN || '',
+    coolifyProjectUuid: env.COOLIFY_PROJECT_UUID || '',
+    coolifyServerUuid: env.COOLIFY_SERVER_UUID || '',
+    coolifyEnvironment: env.COOLIFY_ENVIRONMENT || 'production',
+    coolifyGithubAppUuid: env.COOLIFY_GITHUB_APP_UUID || '',
+    appPort: String(env.APP_PORT || '3000'),
+    // Memory cap per app container, so one app can't starve the server. Empty = no cap.
+    appMemoryLimit: env.APP_MEMORY_LIMIT ?? '512m',
+
+    // Shared storage: the admin address of the one Postgres server that holds a database
+    // per app, e.g. postgres://postgres:<password>@<coolify-db-uuid>:5432/postgres. Optional;
+    // without it apps can't have storage. COOLIFY_DATABASE_UUID lets the Admin page show
+    // the server's last backup.
+    databaseAdminUrl: env.DATABASE_ADMIN_URL || '',
+    coolifyDatabaseUuid: env.COOLIFY_DATABASE_UUID || '',
+
+    // The connector (/mcp): which AI tools may connect, by the web address they send people
+    // back to, e.g. "claude.ai,claude.com,chatgpt.com". Empty = any https address.
+    connectorHosts: list(env.CONNECTOR_ALLOWED_HOSTS),
+
+    // eWATER sign-in gate: where App Factory writes each app's Traefik route
+    // (mount the server's /data/coolify/proxy/dynamic here), and the URL Traefik
+    // uses to ask App Factory whether a visitor is signed in.
+    traefikDir: env.TRAEFIK_DYNAMIC_DIR || '',
+    gateUrl: (env.GATE_URL || '').replace(/\/$/, ''),
+  };
+  return cfg;
+}
+
+export function missingSettings(cfg) {
+  const need = {
+    SESSION_SECRET: cfg.sessionSecret.length >= 32,
+    GOOGLE_CLIENT_ID: cfg.googleClientId,
+    GOOGLE_CLIENT_SECRET: cfg.googleClientSecret,
+    'ALLOWED_GOOGLE_DOMAINS or ALLOWED_EMAILS': cfg.allowedDomains.length || cfg.allowedEmails.length,
+    APPS_DOMAIN: cfg.appsDomain,
+    GITHUB_TOKEN: cfg.githubToken,
+    GITHUB_OWNER: cfg.githubOwner,
+    GITHUB_TEMPLATE_REPO: cfg.githubTemplate.includes('/'),
+    GITHUB_OAUTH_CLIENT_ID: cfg.githubOAuthClientId,
+    GITHUB_OAUTH_CLIENT_SECRET: cfg.githubOAuthClientSecret,
+    COOLIFY_URL: cfg.coolifyUrl,
+    COOLIFY_TOKEN: cfg.coolifyToken,
+    TRAEFIK_DYNAMIC_DIR: cfg.traefikDir,
+  };
+  return Object.entries(need).filter(([, ok]) => !ok).map(([k]) => k);
+}
+
+// May this email address sign in? Listed addresses from any domain, or any address in an
+// allowed Google Workspace domain. Used by the website, the gate and the connector alike.
+export function emailAllowed(cfg, email) {
+  const e = String(email || '').trim().toLowerCase();
+  const at = e.split('@');
+  if (at.length !== 2 || !at[0] || !at[1]) return false;
+  return (cfg.allowedEmails || []).includes(e) || (cfg.allowedDomains || []).includes(at[1]);
+}
+
+// How pages describe who can sign in: "@ewater.services", "invited people", or both.
+export function whoMaySignIn(cfg) {
+  const parts = (cfg.allowedDomains || []).map((d) => '@' + d);
+  if ((cfg.allowedEmails || []).length) parts.push('invited people');
+  return parts.join(' or ') || 'nobody yet';
+}
+
+// "your eWATER Google account" where sign-in is one Workspace, else "your Google account".
+export function accountPhrase(cfg) {
+  return (cfg.allowedEmails || []).length ? 'your Google account' : `your ${cfg.orgName || 'eWATER'} Google account`;
+}

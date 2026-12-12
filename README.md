@@ -1,0 +1,252 @@
+# AppFactory.build
+
+The public App Factory at https://factory.appfactory.build. It began as a copy of eWATER's App Factory (Ewater-app-factory/App-factory, version 0.16.1) and is now developed on its own. Its settings are in "A public App Factory" below.
+
+
+Anyone with an eWATER Google account signs in, types an app name such as `tap_placement`, and gets:
+
+1. a private GitHub repo `<owner>/tap-placement`, made from `ewater-app-template`, with an `APP.md` brief Claude reads first;
+2. an invite to that repo for their GitHub username, so they (and Claude working for them) can push;
+3. a Coolify app on `https://tap-placement.<APPS_DOMAIN>` that rebuilds and goes live on every push to `main`;
+4. eWATER Google sign-in in front of it, which the app's own code cannot remove.
+
+Then they open the repo in Claude Code, describe what they want, and Claude builds and pushes it.
+
+Underscores and spaces become hyphens, because web addresses and HTTPS certificates can't contain underscores.
+
+While `APPS_DOMAIN` is an sslip.io or nip.io address (one with the server's IP in it), names can't end in a hyphen and a number: `test-2.164.90.200.203.sslip.io` is read as the IP `2.164.90.200`, a different server. App Factory refuses such names and suggests `test2`. A real domain (`*.apps.ewater.services`) has no such limit.
+
+## One-time setup
+
+### 1. GitHub
+
+1. Push this repo and `ewater-app-template` to GitHub. On the template repo, tick **Settings → General → Template repository**.
+2. Make sure two GitHub Apps cover **all repositories** of the owner (so every new repo is included automatically):
+   - **Coolify's GitHub App**: github.com → Settings → Applications → the Coolify app → Configure → Repository access → All repositories.
+   - **Claude** (the app Claude Code uses): same place, All repositories.
+3. Create a fine-grained token (github.com → Settings → Developer settings → Fine-grained tokens): resource owner = the account or organisation that will own the repos, **All repositories**, permissions **Administration: read and write**, **Contents: read and write**, and under Organization permissions **Members: read and write** (so App Factory can invite people to the organisation). This is `GITHUB_TOKEN`.
+
+A GitHub organisation for eWATER (rather than a personal account) is the better long-term owner: repos then belong to the company, and people can be managed in teams.
+
+### 2. DNS
+
+Add a wildcard A record `*.<APPS_DOMAIN>` pointing at the server (for example `*.apps.ewater.services → 164.90.200.203`). One record covers every app. App Factory itself can live at `factory.<APPS_DOMAIN>`.
+
+### 3. Google sign-in
+
+In Google Cloud console, signed in with the eWATER Workspace admin account:
+
+1. **APIs & Services → OAuth consent screen**: user type **Internal**. Google then refuses anyone outside the Workspace before App Factory even sees them.
+2. **Credentials → Create credentials → OAuth client ID → Web application**. Authorised redirect URI: `https://factory.<APPS_DOMAIN>/auth/callback`.
+
+App Factory also checks the Workspace domain on every sign-in (`ALLOWED_GOOGLE_DOMAINS`), so personal Gmail accounts are refused even if the consent screen is changed later.
+
+### 4. Coolify token
+
+Coolify → **Keys & Tokens → API tokens** → new token named `app-factory` with **write** and **deploy** permissions. Store it only in App Factory's environment variables.
+
+### 5. Deploy App Factory in Coolify
+
+1. **+ New resource → Private repository (with GitHub App)** → this repo, branch `main`, build pack **Dockerfile**, port **3000**.
+2. Domain: `https://factory.<APPS_DOMAIN>`.
+3. **Persistent storage**: add a volume mounted at `/data` (the list of apps lives there).
+4. **Environment variables**: everything in `.env.example`.
+5. Deploy, sign in, and open **/admin**. It shows whether Coolify, the template repo and the domain settings are working, and lists the project / server / GitHub-app UUIDs if Coolify has more than one of any.
+
+
+### Looking at a running app: `fetch_app_path`
+
+`fetch_app_path(app, path)` lets a connected AI see what a running app serves: a page, its JSON, or a picture. App Factory makes one GET to the app's own address inside the server and sets `X-Auth-Email` and `X-Auth-Name` from the connector's sign-in, as the gate does for a browser.
+
+- **Who:** the app's owner, its editors and admins, and only if they could open the app in a browser. Every call is logged (who, app, path, status, size), and an admin's call is marked `ADMIN`.
+- **What it can't do:** anything but GET; send a body or headers; reach any address but the named app (the path must start with one `/`, with no `..`, `//`, `\`, `@` or scheme, plain or encoded); follow a redirect (it is reported instead).
+- **Limits:** 15 seconds; text and JSON up to 1 MB; PNG, JPEG or WebP up to 5 MB, returned as an image and only if the bytes really are that kind of image.
+- **For app makers:** a GET must never change data, because this tool, like a browser, makes them freely.
+
+## Guardrails and templates
+
+Admins set these at **/admin/guidance** (linked from the Admin page).
+
+- **Guardrails** are rules written as `.md` files: type them in, or upload a file. An AI working through the connector is told to read them, and `write_files` is refused until it has read every guardrail as it stands now, so an edit makes each AI read it again. Each new app is also given them as `GUARDRAILS.md`. Apps that already exist keep the copy they were made with.
+- **Template repos** are git repos of patterns and examples. App Factory clones each one (https only), refreshes its copy daily, and lets AIs list and read the files with `list_guidance` and `read_guidance`. They are examples, not rules.
+- A private repo's username and access token are entered in the form. They are kept in `DATA_DIR/guidance/sources.json` on App Factory's server, never shown again and never given to an AI. Use a read-only token.
+
+Both are stored under `DATA_DIR/guidance`, so they survive a redeploy only if `DATA_DIR` is on a persistent volume, like the rest of App Factory's data.
+
+## The connector: build from an AI chat
+
+App Factory is also an MCP server, at `<PUBLIC_URL>/mcp`. A person adds that address as a custom connector in their AI tool (in Claude: Settings → Connectors → Add custom connector), signs in with their eWATER Google account, taps **Allow**, and the AI can then work on their apps as them. No GitHub account is needed: the AI reads and writes code through App Factory.
+
+| Tool | What it does |
+|---|---|
+| `whoami`, `list_apps`, `get_app` | Who the AI is acting as, their apps, and one app's state |
+| `create_app` | Starts a new app from the template |
+| `list_files`, `read_file`, `write_files` | Reads the code and saves a change (several files in one commit) |
+| `deploy`, `get_build_status`, `get_app_logs` | Rebuilds, shows the latest builds with the build log, shows what the app printed |
+| `set_access`, `set_review`, `enable_storage` | Who can open the app, review before live, a database |
+| `list_changes`, `get_change` | With review on: every change waiting to go live, who made it, the files and lines it touches, and which changes touch the same files |
+| `update_change`, `combine_changes` | Merges the live version into a change, or one change into another. A clash comes back with both versions of each file; the AI sends the final version and the merge goes through |
+| `approve_change`, `reject_change` | Publishes a change (rolled back if it fails its checks), or takes it off the list with its commits kept |
+| `list_settings`, `set_setting` | Environment variables (names only are ever shown) |
+
+How it is kept safe:
+
+- **Sign-in.** App Factory is its own OAuth 2.1 server (`/oauth/register`, `/oauth/authorize`, `/oauth/token`, PKCE required). The only way through is the eWATER Google sign-in, followed by an Allow page that names the tool and where it returns to.
+- **Same permissions as the website.** Every call is checked against the person's role on the app. An app they can't see doesn't exist for their AI.
+- **Two things stay on the website:** opening paths that skip sign-in, and removing an app.
+- **With review on**, `write_files` saves to the person's own branch (`edit/<name>`) and nothing goes live until it is approved. Approving, combining and rejecting are for the app's owner (or an admin, unless access to the app is limited), on the website or through their AI. Editors can bring only their own branch up to date.
+- **The owner's AI can run the whole review.** It reads every waiting change, merges them, decides clashes and publishes. How much it decides alone is up to what the owner tells it; App Factory gives it both sides of every clash and never picks one itself.
+- **No overwriting from an old copy.** A save is refused if a file changed after that person's AI last read it. A branch with nothing new on it is moved up to the live version before work starts.
+- **Tokens.** Access tokens last an hour. A connection ends 30 days after sign-in and the person signs in again. **Disconnect all AI tools** on the home page ends every connection at once.
+- **Limits.** 60 files and 2 MB per change, no `.git` or `.github/workflows` paths, 120 calls a minute per person. Passwords inside connection addresses are removed from logs before the AI sees them.
+- **Optional:** set `CONNECTOR_ALLOWED_HOSTS` (for example `claude.ai,claude.com`) to limit which AI tools can connect.
+
+Connections are stored in `oauth.json` in `DATA_DIR` (refresh tokens hashed).
+
+## Using it
+
+1. Go to `https://factory.<APPS_DOMAIN>` and sign in with Google.
+2. Enter the app name, your GitHub username, and a sentence or two about what it should do. Click **Create app**.
+3. Accept the GitHub invite (email, or github.com/notifications).
+4. Click **Build with Claude**, pick the repo, and describe the first screen you want. Ask Claude to push; the app updates about two minutes later.
+
+The page lists apps as one row each: tap a row to open its details. **Your apps** and **Others' apps** are separate tabs, and the search box finds an app in either by name, address, owner or description.
+
+## The sign-in gate (why it can't be bypassed)
+
+Apps are created in Coolify with **no public address**, so Coolify's proxy has no route to them. App Factory writes the only route, as a file in the proxy's dynamic-configuration folder on the server (`/data/coolify/proxy/dynamic/af-<app>.yml`). That route always runs Traefik's forward-auth check against App Factory's `/_gate/verify`, which only lets through people signed in with an allowed Google Workspace account.
+
+- The route lives on the server, outside every repo, so nothing an app maker or Claude pushes can change it.
+- Each app gets its own sign-in cookie, valid for that app's address only; an app can't use it to get into App Factory or another app.
+- App Factory re-checks protection on every create, Retry and Redeploy: it removes any public address someone adds to an app in Coolify, rewrites the route, and only marks the app Live once a signed-out request is sent to sign-in. The Admin page shows each app as Protected or Not protected.
+- Apps receive the visitor's identity in the `X-Auth-Email` and `X-Auth-Name` headers.
+
+Setup: in App Factory's Coolify settings, add **Persistent Storage → Directory mount** with source `/data/coolify/proxy/dynamic` and destination `/traefik-dynamic`. Until that's in place, App Factory refuses to create apps and changes nothing on existing ones.
+
+Only Coolify admins can get round the gate, by editing the proxy folder or Coolify directly. Keep Coolify admin access to as few people as possible.
+
+## Who can open an app
+
+Everyone signs in with their eWATER Google account first. After that, the app's owner (or an admin) chooses who gets in, under **Who can open it** on the app's card:
+
+- **All eWATER** (the default): anyone who signs in.
+- **Selected people**: the owner and the eWATER email addresses they list.
+- **Only me**: the owner alone.
+
+The gate checks this on every request, so a change applies straight away, including to people who already had the app open. Someone who isn't included sees a page saying whose app it is and who to ask.
+
+A limited app is marked **Limited access** and appears in App Factory's list only for the people who can open it, its editors and admins. Everyone else doesn't see it at all.
+
+Editors can change the code but can only open the app if they are included. Admins can always open every app, so that they can support and debug it; the app sees their email like anyone else's. While an app's access is limited, though, an admin can't decide what goes live in it: turning review on or off and approving changes are for the owner alone. (App Factory can only enforce this for what it deploys. With review off, anyone who can push to the repo's `main` on GitHub puts changes live, and GitHub organisation owners can always push.) Open paths (below) are separate: they have no sign-in at all, so this setting doesn't apply to them.
+
+## Shared storage: a database per app
+
+An app's own disk is wiped on every deploy, and what people change in a page stays in their browser. For data that several people see or edit, the owner (or an admin) turns on **Shared storage** on the app's card. The app then has its own Postgres database:
+
+- App Factory creates the database and a login that can reach only that database, on one shared Postgres server, and puts the address in the app's `DATABASE_URL` setting. The app restarts to pick it up.
+- The password exists only in that setting. **Repair connection** on the card makes a new one; the data is kept.
+- Removing an app keeps its database. The Admin page lists every database, its size and the app that uses it.
+- Backups are run by Coolify, for the whole server, to storage off the server (below). The Admin page shows the last one.
+
+### Setting it up (once)
+
+1. **Somewhere to keep backups.** Create a private DigitalOcean Space (or any S3-style bucket) and an access key for it. In Coolify: **S3 Storages → Add**, with the Space's endpoint (`https://<region>.digitaloceanspaces.com`), bucket and key.
+2. **The database server.** In Coolify, in the same project and server as the apps: **+ New → PostgreSQL** (version 16). Leave "Make it publicly available" off. Start it.
+3. **Its backup.** On that database: **Backups → add a scheduled backup**, every day, with **Backup all databases** on (each app's database is created later, so naming them here would miss new ones), **S3** on with the storage from step 1, and 30 days kept.
+4. **Tell App Factory.** In App Factory's environment variables set `DATABASE_ADMIN_URL` to the database's **Postgres URL (internal)**, and `COOLIFY_DATABASE_UUID` to its UUID (the last part of its address in Coolify). Redeploy App Factory.
+5. **Check.** `/admin` → **Shared storage** should say it is connected and, after the first night, show the last backup.
+6. **Try a restore before anyone relies on it**: turn storage on for a test app, save something, run the backup by hand in Coolify, and restore it.
+
+The apps and the database are on one server, so the off-server backup is the only copy if that server is lost.
+
+## Open paths: Claude connectors and other callers that can't sign in
+
+Claude's servers can't do a Google sign-in, and neither can webhooks or other machines. An app that serves an MCP connector therefore needs a few paths that skip the gate, usually `/mcp` (the connector itself) and `/.well-known` (where Claude finds out how to authorise). The app secures those paths itself, with OAuth tokens.
+
+An admin opens them on the app's card in App Factory: **Open paths (no sign-in)** → type `/mcp, /.well-known` → **Open paths**. Each entry covers that path and everything under it (`/mcp` covers `/mcp/xero`, but not `/mcpx`). The connector's address does not change.
+
+What keeps this safe:
+
+- **Only admins can open paths**, and only named ones: never `/`, and never the gate's own `/_af`. Owners can close them. The list lives in App Factory's registry, so nothing an app maker or Claude pushes can open a path.
+- **The app is checked first.** App Factory asks the app for each open path with no credentials, and opens them only if the app refuses (anything but a success, normally `401`). `/.well-known` is exempt because it holds public metadata. The check runs again on every create, Retry, Redeploy and approved review; if a version of the app answers without credentials, all of that app's open paths are closed again and the app is marked Not live with the reason.
+- **No borrowed identity.** Requests to open paths reach the app with `X-Auth-Email` and `X-Auth-Name` empty, whatever the caller sent.
+- **No path tricks.** A request only counts as open if its address is written plainly: anything with `..`, `//`, a backslash or an encoded dot or slash goes to sign-in.
+- The Admin page lists every app's open paths and re-checks them each time it is opened.
+
+Two things to know:
+
+- With review off, a push to `main` deploys through Coolify without App Factory's checks, so a later version of the app is not re-checked until someone taps Redeploy or opens the Admin page. For apps with open paths, turn on **Review before live**, so that every version is checked before it goes live.
+- Pages a person opens in a browser, such as an OAuth `/authorize` screen, should stay on paths that are not open. They then keep eWATER sign-in in front of them, so only staff can approve a connector.
+
+## Editors and GitHub accounts
+
+Everyone connects their own GitHub account once with **Connect GitHub**, which signs them in on GitHub. App Factory asks GitHub for no permissions; it only learns which account signed in, so nobody can link someone else's account, and each GitHub account can be connected to only one eWATER email. GitHub's sign-in screen also lets people create a free account.
+
+Connecting also makes the person a member of the GitHub organisation that owns the apps. App Factory invites them as an ordinary member, and they accept GitHub's invitation (their App Factory page links to it). Tools that check organisation membership, such as Claude's GitHub link, need this. Someone who is already a member or an owner is left as they are. People who connected before this existed are invited when App Factory starts or when an admin opens the Admin page, which lists everyone under **GitHub members**.
+
+Members only see the repos they've been added to if the organisation's **Settings → Member privileges → Base permissions** is **No permission**. With "Read", every member can read every app's repo, including apps with limited access; the Admin page warns when it can see that. The invite needs the token's **Members: read and write** permission. Without it, connecting still works and the Admin page shows who was not added and why.
+
+Owners add editors by @ewater.services email. Connected people are invited to the repo at once; others are invited as soon as they connect. Removing an editor removes their repo access and any pending invite.
+
+Setup: create an OAuth app in the GitHub organization (Settings → Developer settings → OAuth Apps → New OAuth App) with callback URL `<PUBLIC_URL>/github/callback`, then set `GITHUB_OAUTH_CLIENT_ID` and `GITHUB_OAUTH_CLIENT_SECRET`. If `PUBLIC_URL` changes, update the callback URL too.
+
+## Review before live
+
+Owners (and admins) can switch on **Review before live** for an app. Then:
+
+- Everyone, owner included, works on their own branch `edit/<github-username>`; App Factory creates these.
+- Pushes no longer go live. Coolify is pinned to the approved commit, with deploy-on-push off.
+- The app card lists every branch with changes since the live version, with a link to see the changes. Branches missing live changes must be brought up to date first (one tap).
+- **Approve & go live** builds exactly that commit and runs the usual checks. If it passes, it becomes the live version and `main` is moved to it; if it fails, the previous version is put back automatically. Commits pushed straight to `main` are never deployed; they're kept on a `rescued/main-…` branch.
+
+This works on GitHub's free plan: GitHub can't stop editors pushing to `main` on private repos without a paid plan for every editor, so App Factory controls what is deployed instead.
+
+## Who can do what
+
+| | Anyone in the domain | Creator of the app | Admin (`ADMIN_EMAILS`) |
+|---|---|---|---|
+| Create apps (up to `MAX_APPS_PER_USER`) | ✓ | | ✓ (no limit) |
+| See all apps | ✓ | | ✓ |
+| Retry a failed setup, redeploy | | ✓ | ✓ |
+| Remove an app from Coolify, after typing its name to confirm (the GitHub repo is deleted for good; the database is kept) | | | ✓ |
+| Setup check at `/admin` | | | ✓ |
+| Choose who can open the app (all eWATER, selected people, only the owner) | | ✓ | ✓ |
+| Turn on shared storage (a database for the app) | | ✓ | ✓ |
+| Open paths that skip sign-in (for Claude connectors) | | close only | ✓ |
+
+## Things to know
+
+- **Every app requires eWATER Google sign-in.** Unless its owner limits it (see "Who can open an app"), anyone at eWATER can open any app; nobody outside can. The one exception is paths an admin has opened for callers that can't sign in (see "Open paths"); the app checks credentials on those itself.
+- Each app is capped at `APP_MEMORY_LIMIT` (512 MB by default) so one app can't starve the others.
+- The App Factory container holds the Coolify and GitHub tokens. Keep `ADMIN_EMAILS` short and rotate the tokens if anyone leaves.
+
+## A public App Factory (people outside eWATER)
+
+The same code runs a second App Factory for people outside eWATER. Nothing changes on the eWATER instance unless these settings are set:
+
+| Setting | eWATER | Public instance |
+|---|---|---|
+| `ALLOWED_GOOGLE_DOMAINS` | `ewater.services` | empty |
+| `ALLOWED_EMAILS` | empty | the Google accounts allowed in, from any domain (Gmail included), comma-separated |
+| `ORG_NAME` | `eWATER` | the name on its pages, for example `AppFactory.build` |
+| `PUBLIC_APPS` | `false` | `true` |
+| `SITE_ICON` | empty | `appfactory-icon.svg` (from `public/`; its `-favicon.ico` is the tab icon) |
+| `GITHUB_OWNER` | `Ewater-app-factory` | the account that owns its repos; a personal account works |
+
+- **Who gets in.** Only listed addresses can sign in, and Google must have verified the address. Anyone else is told they haven't been invited. Removing an address shuts that person out of the website, the gate and the connector at once. Use an OAuth consent screen of type **External** (an Internal one only admits one Workspace); while it is in Testing, add the same people as test users.
+- **Public apps.** With `PUBLIC_APPS=true`, an app's owner can choose **Anyone on the web** under **Who can open it** (or `set_access` with `"public"` through the connector). The route still passes through the gate, which then lets every request in with `X-Auth-Email` blank, whatever the caller sent. A visitor who wants the app to know them signs in at `/_af/login`. The deploy check asks `/_af/login` instead of `/` for these apps, since only App Factory's route answers it. An app marked public on an instance where the setting is off stays behind sign-in.
+- **A personal GitHub owner.** There are no organisation members, so App Factory only invites people to each repo. The template repo must be readable with `GITHUB_TOKEN`, so keep a copy of the template under the same account.
+
+## Version
+
+Every page shows the version at the bottom, and so does the Admin page: the number from `package.json`, then the commit that is running, for example `0.2.0+8bc460c`. The commit comes from Coolify (`SOURCE_COMMIT`), so it says what is actually deployed.
+
+Change the number in `package.json` with every change (`npm version patch --no-git-tag-version`, or `minor` for a new feature).
+
+## Development
+
+```
+npm install
+npm test      # end-to-end test against fake Google, GitHub and Coolify
+npm start     # needs the variables in .env.example
+```
