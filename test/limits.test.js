@@ -499,3 +499,77 @@ test('own web address: saved for plans that include it, with a note until the do
   await post('p@x.com', 'mine', '');
   assert.equal(/app\.pro\.com/.test(await fs.readFile(path.join(tdir, 'af-mine.yml'), 'utf8')), false);
 });
+
+test('free month: card taken through a Stripe trial, tight limits while it runs, Starter after, once per account', async (t) => {
+  const { createApp } = await import('../src/server.js');
+  const dir = await tmp();
+  const sent = [];
+  const subs = new Map();
+  const stripeFetch = async (url, opts = {}) => {
+    const u = new URL(url);
+    sent.push({ path: u.pathname, body: opts.body ? Object.fromEntries(new URLSearchParams(opts.body)) : null });
+    const id = u.pathname.split('/').pop();
+    if (u.pathname.startsWith('/v1/prices/')) return { ok: true, json: async () => ({ unit_amount: id === 'price_s' ? 1500 : 3500, currency: 'gbp', recurring: { interval: 'month' }, nickname: id === 'price_s' ? 'Starter' : 'Pro' }) };
+    if (u.pathname === '/v1/checkout/sessions') return { ok: true, json: async () => ({ id: 'cs_1', url: 'https://checkout.stripe.test/cs_1' }) };
+    if (u.pathname.startsWith('/v1/subscriptions/')) return { ok: true, json: async () => subs.get(id) };
+    return { ok: false, json: async () => ({ error: { message: 'unexpected' } }) };
+  };
+  const whsec = 'whsec_t';
+  const cfg = loadConfig({ ...base, DATA_DIR: dir, STRIPE_SECRET_KEY: 'sk_test', STRIPE_WEBHOOK_SECRET: whsec, PLANS: 'starter=price_s:2,pro=price_p:5', TRIAL_DAYS: '30' });
+  const srv = createApp(cfg, { log: quiet, stripeFetch, host: bigHost });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => { srv.closeAllConnections?.(); srv.close(); });
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  const session = (email) => `af_session=${encodeURIComponent(sign(cfg.sessionSecret, { email, name: 'Tia Trial', sid: 'sid1' }, 3600))}`;
+  const tia = session('tia@x.com');
+  const signed = (body) => { const ts = Math.floor(Date.now() / 1000); return `t=${ts},v1=${crypto.createHmac('sha256', whsec).update(`${ts}.${body}`).digest('hex')}`; };
+  const hook = (event) => fetch(`${url}/stripe/webhook`, { method: 'POST', body: JSON.stringify(event), headers: { 'stripe-signature': signed(JSON.stringify(event)) } });
+
+  // A guest sees the free month first.
+  const plans = await (await fetch(url, { headers: { cookie: tia } })).text();
+  assert.match(plans, /<div class="plans"><div class="plan">\n<h3>Free trial<\/h3>/, 'the free trial is a card beside the plans');
+  assert.match(plans, /£0<small> for 30 days/);
+  assert.match(plans, /Then Starter at £15 \/ month from day 31/);
+  assert.match(plans, /<b>1<\/b> app, 192 MB memory/);
+  assert.match(plans, /href="\/billing\/start\?plan=trial"/);
+
+  // Starting it opens Checkout on the Starter price with a 30-day trial and the card taken.
+  let r = await fetch(`${url}/billing/start?plan=trial`, { headers: { cookie: tia }, redirect: 'manual' });
+  assert.equal(r.headers.get('location'), 'https://checkout.stripe.test/cs_1');
+  const co = sent.filter((s) => s.path === '/v1/checkout/sessions').at(-1).body;
+  assert.equal(co['line_items[0][price]'], 'price_s');
+  assert.equal(co['subscription_data[trial_period_days]'], '30');
+  assert.equal(co.payment_method_collection, 'always');
+  assert.equal(co.allow_promotion_codes, undefined, 'no codes on top of a free month');
+
+  // While Stripe says trialing: the trial plan and its tight limits.
+  const trialEnd = Math.floor(Date.now() / 1000) + 30 * 86400;
+  subs.set('sub_t', { id: 'sub_t', customer: 'cus_t', status: 'trialing', trial_end: trialEnd, metadata: { email: 'tia@x.com' }, items: { data: [{ price: { id: 'price_s' } }] } });
+  assert.equal((await hook({ type: 'customer.subscription.created', data: { object: { id: 'sub_t' } } })).status, 200);
+  let l = srv.limits.forEmail('tia@x.com');
+  assert.equal(l.plan, 'trial');
+  assert.equal(l.apps, 1);
+  assert.equal(l.memoryMb, 192);
+  assert.equal(l.openPaths, false);
+  assert.ok(l.priority < srv.limits.ofPlan('starter').priority, 'last in the build queue');
+  const home = await (await fetch(url, { headers: { cookie: tia } })).text();
+  assert.match(home, /<b>Free month<\/b> until \d+ \w+, then Starter/);
+
+  // The month ends and Stripe charges the card: Starter.
+  subs.set('sub_t', { ...subs.get('sub_t'), status: 'active' });
+  await hook({ type: 'customer.subscription.updated', data: { object: { id: 'sub_t' } } });
+  l = srv.limits.forEmail('tia@x.com');
+  assert.equal(l.plan, 'starter');
+  assert.equal(l.apps, 2);
+
+  // One free month per account: cancelled and back, there is no second one.
+  subs.set('sub_t', { ...subs.get('sub_t'), status: 'canceled' });
+  await hook({ type: 'customer.subscription.deleted', data: { object: { id: 'sub_t' } } });
+  assert.equal(/Free trial<\/h3>/.test(await (await fetch(url, { headers: { cookie: tia } })).text()), false);
+  r = await fetch(`${url}/billing/start?plan=trial`, { headers: { cookie: tia }, redirect: 'manual' });
+  assert.equal(r.status, 400);
+  assert.match(await r.text(), /free month is for new accounts only/);
+
+  // The admin page lists the trial plan with its limits.
+  assert.ok(srv.limits.planIds().includes('trial'));
+});

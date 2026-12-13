@@ -141,6 +141,12 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   const maxApps = (user) => (user.isAdmin ? null : limits.forEmail(user.email).apps);
   // Plans as the pages show them: the price from Stripe, the allowances from the limits.
   const shownPlans = async () => (await billing.publicPlans()).map((p) => ({ ...p, limits: limits.ofPlan(p.id), maxApps: limits.ofPlan(p.id).apps ?? p.maxApps }));
+  // The free month, as the pages show it: how long, what it allows, and what it becomes.
+  const trialShown = async (email) => {
+    if (!billing.trialOffered() || (email && !(await billing.trialAllowed(email)))) return null;
+    const starter = (await shownPlans().catch(() => [])).find((p) => p.id === 'starter') || null;
+    return { days: billing.trialDays(), limits: limits.ofPlan('trial'), then: starter };
+  };
   // A share code that doesn't give the person's email away.
   const refCodeOf = (email) => `u-${crypto.createHmac('sha256', secret).update(`ref:${String(email).toLowerCase()}`).digest('hex').slice(0, 10)}`;
   const onPlan = (email) => billing.enabled() && limits.forEmail(email).kind === 'plan';
@@ -215,7 +221,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     );
     const connectorInfo = { url: oauth.resource, connections: await oauth.connections(user.email) };
     const own = billing.enabled() && !emailInvited(cfg, user.email) ? billing.planOf(user.email) : null;
-    const plan = !user.isAdmin && !emailInvited(cfg, user.email) && (own || profile.subscription?.status) ? { ...(own || {}), status: profile.subscription?.status || null, max: maxApps(user) } : null;
+    const plan = !user.isAdmin && !emailInvited(cfg, user.email) && (own || profile.subscription?.status) ? { ...(own || {}), status: profile.subscription?.status || null, max: maxApps(user), trialEnd: own?.id === 'trial' ? profile.subscription?.trialEnd || null : null } : null;
     // Added to someone's app but no plan: show what a plan gives instead of "Create app".
     const upsell = maxApps(user) === 0 ? { plans: billing.enabled() ? await shownPlans().catch(() => []) : [], site: cfg.marketingHost ? `https://${cfg.marketingHost}` : '' } : null;
     await limits.ready;
@@ -538,7 +544,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
         const ref = REF_RE.test(url.searchParams.get('ref') || '') ? url.searchParams.get('ref') : '';
         if (ref) limits.ready.then(() => limits.countRef(ref, 'visits'));
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'x-frame-options': 'DENY', 'x-content-type-options': 'nosniff', 'cache-control': ref ? 'private, no-store' : 'public, max-age=300' });
-        return res.end(landingPage({ cfg, plans, ref }));
+        return res.end(landingPage({ cfg, plans, ref, trial: await trialShown(null).catch(() => null) }));
       }
       res.writeHead(302, { location: `${cfg.publicUrl}${p}${url.search}` });
       return res.end();
@@ -656,7 +662,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       try {
         const planId = String(url.searchParams.get('plan') || '').toLowerCase();
         // Don't take money for apps the server has no room to run.
-        const full = billing.plans().some((x) => x.id === planId) && !billing.isMember(user.email) ? await limits.roomRefusal(limits.ofPlan(planId).memoryMb) : null;
+        const full = (billing.plans().some((x) => x.id === planId) || (planId === 'trial' && billing.trialOffered())) && !billing.isMember(user.email) ? await limits.roomRefusal(limits.ofPlan(planId).memoryMb) : null;
         if (full) {
           (deps.log || console).error?.(`[capacity] ${user.email} could not start the ${planId} plan: ${full}`);
           return send(res, 503, plansPage({ user, cfg, plans: await shownPlans().catch(() => []), error: 'We\'re full right now, so new plans are paused for a short while. You haven\'t been charged. Please try again soon.' }));
@@ -664,14 +670,14 @@ export function createApp(cfg = loadConfig(), deps = {}) {
         const ref = [url.searchParams.get('ref'), parseCookies(req.headers.cookie)[REF_COOKIE]].find((x) => REF_RE.test(x || '')) || '';
         return redirect(res, await billing.checkoutUrl(user, planId, ref));
       } catch (e) {
-        return send(res, e.status || 502, plansPage({ user, cfg, plans: await shownPlans().catch(() => []), error: e.message }));
+        return send(res, e.status || 502, plansPage({ user, cfg, plans: await shownPlans().catch(() => []), error: e.message, trial: await trialShown(user.email) }));
       }
     }
     if (billing.enabled() && req.method === 'GET' && p === '/billing/success') {
       try {
         const sub = await billing.confirm(user, url.searchParams.get('session_id'));
         if (!sub) return redirect(res, '/');
-        return redirect(res, '/?welcome=1');
+        return redirect(res, sub.status === 'trialing' ? '/?welcome=trial' : '/?welcome=1');
       } catch (e) {
         return send(res, 502, plansPage({ user, cfg, plans: [], error: `${e.message}. If you were charged, your plan appears here within a minute.` }));
       }
@@ -685,7 +691,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
         return redirect(res, '/', { 'set-cookie': cookie(SESSION_COOKIE, '', { maxAge: 0, secure }) });
       }
       if (req.method === 'GET' && p === '/') {
-        return send(res, 200, plansPage({ user, cfg, plans: await shownPlans().catch(() => []), chosen: url.searchParams.get('plan') }));
+        return send(res, 200, plansPage({ user, cfg, plans: await shownPlans().catch(() => []), chosen: url.searchParams.get('plan'), trial: await trialShown(user.email) }));
       }
       return redirect(res, '/');
     }
@@ -719,6 +725,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       }
     }
     if (p === '/' && req.method === 'GET') {
+      if (url.searchParams.get('welcome') === 'trial') return renderHome(res, user, { notice: `Your free month has started. ${cfg.githubOptional ? 'Connect Claude or ChatGPT' : 'Connect GitHub'} below, then make your app. Your card is charged ${billing.trialDays() ? `on day ${billing.trialDays() + 1}` : 'when the month ends'} unless you cancel under Billing.` });
       if (url.searchParams.get('welcome')) return renderHome(res, user, { notice: `Welcome to ${cfg.orgName} App Factory. Your plan is active: ${cfg.githubOptional ? 'connect Claude' : 'connect GitHub'} below, then make your first app.` });
       return renderHome(res, user, { notice: url.searchParams.get('linked') ? `Your GitHub account is connected. GitHub has emailed you an invitation to join ${cfg.githubOwner}, and one for each app you've been added to: accept them to start.` : null });
     }

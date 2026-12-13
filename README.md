@@ -303,6 +303,10 @@ How each limit is enforced:
 - **AI connector calls a minute**, **log lines**: applied in the connector.
 - **Support reply**: shown on the plans, and on the dashboard beside a Help link when `SUPPORT_EMAIL` is set. A promise, not something App Factory enforces.
 
+### The free month
+
+New accounts can try App Factory free for `TRIAL_DAYS` (default 30) days. It is a Stripe trial of the Starter price: the card is taken at sign-up (Stripe Checkout with `trial_period_days`), and Stripe charges it when the month ends, moving the person to Starter. Cancel before then and nothing is charged. While Stripe says the subscription is `trialing`, the **trial** limits apply, which are deliberately tight: 1 app, 192 MB memory, a quarter of a processor, a 20 MB database, 10 MB of code, 5 builds a day of up to 5 minutes, sleep after 15 idle minutes, 5,000 requests a month, no editors, no connectors, no own domain, and the last place in the build queue. Change them on /admin/limits like any plan. One free month per Google account, and not for anyone who has had a plan. The capacity check runs before Stripe is opened, as for paid plans. In Stripe, turn on the reminder email that goes out before a trial ends (Settings → Billing → Subscriptions and emails).
+
 ### The build queue
 
 Building is the heaviest thing the server does, so `MAX_CONCURRENT_BUILDS` (default 1) builds run at once and the rest show **Queued** until their turn, Pro before Starter. A build is also held back, for at most 10 minutes, while the server has less than `BUILD_MIN_FREE_MB` of memory free or less than `DISK_MIN_FREE_GB` of disk. The queue covers builds App Factory starts. Pushes made straight to GitHub are built by Coolify itself: set **Servers → your server → Concurrent builds** to 1 in Coolify so those queue too.

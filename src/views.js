@@ -658,7 +658,7 @@ export function homePage({ user, cfg, apps, live, error, notice, form = {}, miss
     user,
     refresh: busy ? 5 : 0,
     body: `<div class="hello"><h1>Hi ${esc(user.name.split(' ')[0])}</h1><span class="sp"></span>
-${plan ? `<form method="post" action="/billing/portal" class="myplan"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><span>${planName ? `<b>${esc(planName)}</b> plan` : 'No plan'}${plan.max ? ` · ${mine.length} of ${esc(plan.max)} app${plan.max === 1 ? '' : 's'}` : ''}${allowance?.buildsPerDay != null ? ` · ${esc(allowance.buildsToday)} of ${esc(allowance.buildsPerDay)} builds today` : ''}${allowance?.supportHours != null && cfg.supportEmail ? ` · <a href="mailto:${esc(cfg.supportEmail)}">Help</a> within ${esc(allowance.supportHours)}h` : ''}${plan.status === 'past_due' ? ' · <span style="color:var(--bad)">payment failed</span>' : ''}</span><button class="ghost small">Billing</button></form>` : ''}</div>
+${plan ? `<form method="post" action="/billing/portal" class="myplan"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><span>${plan.id === 'trial' ? `<b>Free month</b>${plan.trialEnd ? ` until ${esc(new Date(plan.trialEnd * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }))}, then Starter` : ''}` : planName ? `<b>${esc(planName)}</b> plan` : 'No plan'}${plan.max ? ` · ${mine.length} of ${esc(plan.max)} app${plan.max === 1 ? '' : 's'}` : ''}${allowance?.buildsPerDay != null ? ` · ${esc(allowance.buildsToday)} of ${esc(allowance.buildsPerDay)} builds today` : ''}${allowance?.supportHours != null && cfg.supportEmail ? ` · <a href="mailto:${esc(cfg.supportEmail)}">Help</a> within ${esc(allowance.supportHours)}h` : ''}${plan.status === 'past_due' ? ' · <span style="color:var(--bad)">payment failed</span>' : ''}</span><button class="ghost small">Billing</button></form>` : ''}</div>
 ${upsell && (editing.length || others.length) ? `<p class="lead">${editing.length ? `You can change ${editing.length === 1 ? esc(editing[0].name) : `${editing.length} apps`} with Claude or ChatGPT. ` : ''}${others.length ? 'Apps shared with you are under <b>Shared with you</b>.' : ''}</p>` : ''}
 ${notice ? `<div class="note" style="margin-bottom:14px">${esc(notice)}</div>` : ''}
 ${missing.length ? `<div class="err">App Factory isn't fully set up yet. Missing settings: ${missing.map(esc).join(', ')}.</div>` : ''}
@@ -882,13 +882,14 @@ ${plans.length
 }
 
 function planCards(plans, { action, chosen, cta = 'Choose' }) {
+  const top = Math.max(...plans.map((p) => p.limits?.priority ?? 0));
   return plans.map((p, i) => {
     const featured = chosen ? p.id === chosen : plans.length > 1 && i === plans.length - 1;
     return `<div class="plan${featured ? ' featured' : ''}">
 <h3>${esc(planName(p))}</h3>
 ${p.description ? `<p class="plan-desc">${esc(p.description)}</p>` : ''}
 <div class="price">${money(p) ? `${esc(money(p))}<small>${esc(per(p))}</small>` : '<small>Price shown at checkout</small>'}</div>
-<ul><li>Up to <b>${esc(p.maxApps)}</b> app${p.maxApps === 1 ? '' : 's'}</li>${p.limits ? `<li><b>${esc(size(p.limits.memoryMb))}</b> memory${p.limits.cpus ? ` and ${esc(p.limits.cpus)} CPU` : ''} for each app</li><li><b>${esc(size(p.limits.storageMb))}</b> database for each app</li>${p.limits.buildsPerDay != null ? `<li>${esc(p.limits.buildsPerDay)} builds a day${p.limits.priority > 0 ? ', first in the build queue' : ''}</li>` : ''}<li>${p.limits.badge ? `A small grey "Built with ${esc(BRAND)}" line at the top of your apps` : '<b>No "Built with" line</b> on your apps'}</li>${p.limits.requestsPerMonth != null ? `<li>${esc(p.limits.requestsPerMonth.toLocaleString('en-GB'))} requests a month for each app</li>` : ''}<li>${p.limits.sleepAfterMinutes != null ? `Apps sleep after ${esc(p.limits.sleepAfterMinutes)} minutes with no visitors, and wake on the next visit` : '<b>Always on</b>: apps never sleep'}</li>${p.limits.customDomains ? '<li><b>Your own domain</b> for each app</li>' : ''}${p.limits.openPaths ? '<li>Connectors and webhooks</li>' : ''}${p.limits.supportHours != null ? `<li>Support replies within ${p.limits.supportHours % 24 === 0 ? `${esc(p.limits.supportHours / 24)} day${p.limits.supportHours === 24 ? '' : 's'}` : `${esc(p.limits.supportHours)} hours`}</li>` : ''}` : ''}<li>Own web address with HTTPS</li><li>Sign-in built in, or public</li><li>Private code repo for each app</li><li>Build with Claude or ChatGPT (OpenAI), through an MCP connector</li></ul>
+<ul><li>Up to <b>${esc(p.maxApps)}</b> app${p.maxApps === 1 ? '' : 's'}</li>${p.limits ? `<li><b>${esc(size(p.limits.memoryMb))}</b> memory${p.limits.cpus ? ` and ${esc(p.limits.cpus)} CPU` : ''} for each app</li><li><b>${esc(size(p.limits.storageMb))}</b> database for each app</li>${p.limits.buildsPerDay != null ? `<li>${esc(p.limits.buildsPerDay)} builds a day${p.limits.priority > 0 && p.limits.priority === top ? ', first in the build queue' : ''}</li>` : ''}<li>${p.limits.badge ? `A small grey "Built with ${esc(BRAND)}" line at the top of your apps` : '<b>No "Built with" line</b> on your apps'}</li>${p.limits.requestsPerMonth != null ? `<li>${esc(p.limits.requestsPerMonth.toLocaleString('en-GB'))} requests a month for each app</li>` : ''}<li>${p.limits.sleepAfterMinutes != null ? `Apps sleep after ${esc(p.limits.sleepAfterMinutes)} minutes with no visitors, and wake on the next visit` : '<b>Always on</b>: apps never sleep'}</li>${p.limits.customDomains ? '<li><b>Your own domain</b> for each app</li>' : ''}${p.limits.openPaths ? '<li>Connectors and webhooks</li>' : ''}${p.limits.supportHours != null ? `<li>Support replies within ${p.limits.supportHours % 24 === 0 ? `${esc(p.limits.supportHours / 24)} day${p.limits.supportHours === 24 ? '' : 's'}` : `${esc(p.limits.supportHours)} hours`}</li>` : ''}` : ''}<li>Own web address with HTTPS</li><li>Sign-in built in, or public</li><li>Private code repo for each app</li><li>Build with Claude or ChatGPT (OpenAI), through an MCP connector</li></ul>
 <a class="btn${featured ? '' : ' ghost'}" href="${esc(action(p))}">${esc(cta)} ${esc(planName(p))}</a></div>`;
   }).join('');
 }
@@ -901,21 +902,33 @@ const planCss = `.plans{display:grid;grid-template-columns:repeat(auto-fit,minma
 .plan ul{margin:4px 0 8px;padding-left:18px;color:#24364A;font-size:14.5px;line-height:1.8}.plan .btn{text-align:center;margin-top:auto}`;
 
 // Signed in with Google, but not on a plan yet.
-export function plansPage({ user, cfg, plans, chosen, error }) {
+// The free month as a card: what it includes, and that the card is taken now.
+function trialCard(trial, href) {
+  const l = trial.limits;
+  const then = trial.then && money(trial.then) ? `${money(trial.then)}${per(trial.then)}` : 'the Starter price';
+  return `<div class="plan">
+<h3>Free trial</h3>
+<p class="plan-desc">Try it with one app. Card taken at sign-up, nothing charged for ${esc(trial.days)} days.</p>
+<div class="price">£0<small> for ${esc(trial.days)} days</small></div>
+<ul><li><b>1</b> app, ${esc(l.memoryMb)} MB memory</li><li>${esc(l.storageMb)} MB database, ${esc((l.requestsPerMonth || 0).toLocaleString('en-GB'))} requests a month</li><li>${esc(l.buildsPerDay)} builds a day; sleeps after ${esc(l.sleepAfterMinutes)} idle minutes</li><li>Build it with Claude or ChatGPT (OpenAI)</li><li>A small grey "Built with" line at the top</li><li>Then Starter at ${esc(then)} from day ${esc(trial.days + 1)}, unless you cancel</li></ul>
+<a class="btn ghost" href="${esc(href)}">Start free trial</a></div>`;
+}
+
+export function plansPage({ user, cfg, plans, chosen, error, trial = null }) {
   return layout({
     title: 'Choose a plan',
     user,
     body: `<style>${planCss}</style><h1>Choose a plan, ${esc(user.name.split(' ')[0])}</h1>
 <p class="lead">You're signed in as <b>${esc(user.email)}</b>. Pick a plan to start making apps. Payment is handled by Stripe, and you can change or cancel at any time.</p>
 ${error ? `<div class="err">${esc(error)}</div>` : ''}
-${plans.length ? `<div class="plans">${planCards(plans, { action: (p) => `/billing/start?plan=${encodeURIComponent(p.id)}`, chosen })}</div>` : '<div class="card">Plans are being set up. Please check back soon.</div>'}
+${plans.length ? `<div class="plans">${trial ? trialCard(trial, '/billing/start?plan=trial') : ''}${planCards(plans, { action: (p) => `/billing/start?plan=${encodeURIComponent(p.id)}`, chosen })}</div>` : '<div class="card">Plans are being set up. Please check back soon.</div>'}
 ${LEGAL ? `<p class="meta">Your plan renews monthly until you cancel. ${legalLinks()}</p>` : ''}
 <p class="meta">Wrong account? <form method="post" action="/auth/logout" style="display:inline"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><button class="ghost small">Sign out</button></form></p>`,
   });
 }
 
 // The sales home page (MARKETING_HOST). Every price on it comes from Stripe.
-export function landingPage({ cfg, plans = [], ref = '' }) {
+export function landingPage({ cfg, plans = [], ref = '', trial = null }) {
   const f = cfg.publicUrl;
   // Someone who arrived from a share link keeps its code through sign-in and checkout.
   const r = ref ? `ref=${encodeURIComponent(ref)}` : '';
@@ -974,7 +987,7 @@ nav .btn{white-space:nowrap}
 <div class="hero-grid"><div>
 <h1>The app you keep wishing you had.<br><em>Built today.</em></h1>
 <p class="lead">The spreadsheet you email round, the paper form, the job you redo by hand every Friday. Describe it in a sentence, and your AI turns it into a real app that you and your team open on any phone. No developer, no waiting list, no IT ticket.</p>
-<div class="cta"><a class="btn" href="${esc(login)}">Build it with Claude</a><a class="btn" href="${esc(login)}">Build it with OpenAI</a><a class="btn ghost" href="#what">What it does</a></div>
+${trial ? `<p style="margin:0 0 16px"><a class="btn" href="${esc(`${f}/billing/start?plan=trial${r ? `&${r}` : ''}`)}">Try it free for ${esc(trial.days)} days</a></p>` : ''}<div class="cta"><a class="btn" href="${esc(login)}">Build it with Claude</a><a class="btn" href="${esc(login)}">Build it with OpenAI</a><a class="btn ghost" href="#what">What it does</a></div>
 <p style="color:#C9D6E6;font-size:14px;margin:14px 0 0">Works with the AI you already use: Claude or ChatGPT. You connect it <a href="#ai" style="color:#fff">once</a>.</p>
 </div>
 <div class="mock" aria-hidden="true"><div class="bar"><i></i><i></i><i></i></div>
@@ -1058,7 +1071,7 @@ ${db ? '<div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="
 
 <section class="dark" id="plans"><div class="wrap">
 <h2>Plans</h2><p class="sub">Pick the plan that fits how many apps you want to run. Change or cancel any time.</p>
-${plans.length ? `<div class="plans">${planCards(plans, { action: (p) => `${f}/billing/start?plan=${encodeURIComponent(p.id)}${r ? `&${r}` : ''}`, cta: 'Start with' })}</div><p class="sub" style="font-size:14px;margin:0">Payments are handled securely by Stripe.</p>` : `<div class="plan" style="max-width:520px"><h3>Plans are on their way</h3><p class="plan-desc">Sign in now and you'll be able to choose one as soon as they open.</p><a class="btn" href="${esc(login)}">Sign in</a></div>`}
+${plans.length ? `<div class="plans">${trial ? trialCard(trial, `${f}/billing/start?plan=trial${r ? `&${r}` : ''}`) : ''}${planCards(plans, { action: (p) => `${f}/billing/start?plan=${encodeURIComponent(p.id)}${r ? `&${r}` : ''}`, cta: 'Start with' })}</div><p class="sub" style="font-size:14px;margin:0">Payments are handled securely by Stripe.</p>` : `<div class="plan" style="max-width:520px"><h3>Plans are on their way</h3><p class="plan-desc">Sign in now and you'll be able to choose one as soon as they open.</p><a class="btn" href="${esc(login)}">Sign in</a></div>`}
 </div></section>
 
 <section><div class="wrap" style="max-width:820px">
@@ -1070,6 +1083,7 @@ ${plans.length ? `<div class="plans">${planCards(plans, { action: (p) => `${f}/b
 <details><summary>What are the limits?</summary><p>Each plan sets how many apps you can have, and how much memory, processor time, database space, visits a month and how many builds a day each one gets. Starter apps go to sleep when nobody is using them and wake on the next visit; Pro apps are always on and can use your own domain. The plans above list them. If an app outgrows Starter, moving to Pro raises its limits within a few minutes.</p></details>
 <details><summary>What is the "Built with" line?</summary><p>On Starter, a small grey line at the top of your apps says "Built with ${name}". Pro turns it off.</p></details>
 <details><summary>Who can see my apps?</summary><p>A new app opens for you alone. You can add named people, or make it public for anyone on the web.</p></details>
+${trial ? `<details><summary>Is there a free trial?</summary><p>Yes: ${esc(trial.days)} days with one small app. You add a card when you start, and it is first charged when the month ends and you move to Starter. Cancel before then from Billing and you pay nothing. One free month per account.</p></details>` : ''}
 <details><summary>Can I cancel?</summary><p>Yes, any time, from Manage billing. When your plan ends you can no longer change your apps${pauseDays ? `, and after ${pauseDays} days they are paused. They are kept for at least 90 days: choose a plan again and they start within a few minutes` : ''}.</p></details>
 </div></section>
 

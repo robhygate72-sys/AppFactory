@@ -107,6 +107,9 @@ export function loadConfig(env = process.env) {
     serviceCheckMinutes: Math.max(1, Number(env.SERVICE_CHECK_MINUTES || 5)),
     // Where customers write for help, shown with their plan's reply time. Empty: not shown.
     supportEmail: (env.SUPPORT_EMAIL || '').trim().toLowerCase(),
+    // The free month: a Stripe trial of the Starter price, card taken at sign-up and first
+    // charged when it ends. While it runs, the "trial" limits apply (src/limits.js). 0 = off.
+    trialDays: Math.max(0, Math.min(90, Number(env.TRIAL_DAYS ?? 30))),
     // The words after "Built with" on apps whose plan shows the line.
     badgeText: (env.BADGE_TEXT || '').trim().slice(0, 80),
 
