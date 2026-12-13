@@ -11,8 +11,9 @@ import { createGitHub } from './github.js';
 import { createCoolify } from './coolify.js';
 import { createRegistry } from './registry.js';
 import { createProvisioner, toSlug, validateSlug, isActive } from './provision.js';
-import { loginPage, homePage, adminPage, errorPage, connectPage, guidancePage, setBrand, plansPage, landingPage, limitsPage, legalPage, acceptPage } from './views.js';
+import { helpPage, loginPage, homePage, adminPage, errorPage, connectPage, guidancePage, setBrand, plansPage, landingPage, limitsPage, legalPage, acceptPage } from './views.js';
 import { createLimits, FIELDS } from './limits.js';
+import { createTickets, KINDS as REQUEST_KINDS, STATUSES as REQUEST_STATUSES } from './tickets.js';
 import { createBuildQueue } from './queue.js';
 import { createBadge } from './badge.js';
 import { createService } from './service.js';
@@ -79,6 +80,34 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   cfg.isShared = (email) => !!registry.isShared?.(email);
   registry.refresh?.().catch(() => {});
   const mailer = deps.mailer || createMailer({ cfg, log: deps.log || console, ...(deps.mailFetch ? { fetchImpl: deps.mailFetch } : {}) });
+  // Requests from the "Get help" button and from customers' AIs (src/tickets.js).
+  const tickets = deps.tickets || createTickets({ cfg, log: deps.log || console });
+  const ipOf = (req) => String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket?.remoteAddress || '';
+  // Who hears about a new request: SUPPORT_EMAIL, else the admins.
+  const helpInbox = () => cfg.supportEmail || cfg.adminEmails[0] || '';
+  async function tellAdmins(t, text, again = false) {
+    const to = helpInbox();
+    if (!to) return;
+    try {
+      await mailer.notify(to, `[${t.id}] ${again ? 'New message on' : REQUEST_KINDS[t.kind]}: ${t.subject}`, [
+        `From ${t.email}${t.name ? ` (${t.name})` : ''}${t.plan ? `, ${t.plan} plan` : ''}${t.app ? `, about the app ${t.app}` : ''}.`,
+        text,
+        'Handle it from your AI: ask it to "list my App Factory requests" (list_requests on the App Factory connector).',
+      ]);
+    } catch (e) { (deps.log || console).error?.(`[help] ${e.message}`); }
+  }
+  async function tellCustomer(t, text, closed) {
+    try {
+      const signsIn = t.source === 'connector' || !!t.plan || emailAllowed(cfg, t.email) || billing.isMember(t.email);
+      await mailer.notify(t.email, `Re: ${t.id} ${t.subject}`, [
+        text,
+        closed ? 'We have marked this request as done.' : '',
+        signsIn ? `To reply, open App Factory (${cfg.publicUrl}) and tap Get help: your requests are listed there.` : cfg.supportEmail ? `To reply, write to ${cfg.supportEmail} and quote ${t.id}.` : '',
+      ].filter(Boolean));
+    } catch (e) { (deps.log || console).error?.(`[help] ${e.message}`); }
+  }
+  // The apps a person owns or edits, for "Which app?".
+  const helpAppsOf = async (email) => (await registry.all()).filter((a) => a.createdBy === email || (a.editors || []).some((e) => e.email === email));
   const google = deps.google || createGoogleAuth(cfg);
   // What each plan may use, the build queue, and the "Built with" line (src/limits.js).
   const limits = deps.limits || createLimits({ cfg, billing, registry, log: deps.log || console, ...(deps.host ? { host: deps.host } : {}) });
@@ -227,12 +256,42 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     await limits.ready;
     const allowance = onPlan(user.email) ? { ...limits.forEmail(user.email), buildsToday: limits.buildsToday(user.email) } : null;
     const domainInfo = domains.enabled() ? { mayBuy: (a) => domains.mayBuy(a, user), current: (a) => domains.current(a), search: domainSearch } : null;
-    send(res, status, homePage({ domainInfo, isOver: (a) => billing.enabled() && limits.overRequests(a), refCode: cfg.publicApps ? refCodeOf(user.email) : '', limitsOf: (a) => limits.forApp(a), allowance, upsell, user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo, plan }));
+    send(res, status, homePage({ myTickets: tickets.list({ status: 'all', email: user.email, limit: 10 }), domainInfo, isOver: (a) => billing.enabled() && limits.overRequests(a), refCode: cfg.publicApps ? refCodeOf(user.email) : '', limitsOf: (a) => limits.forApp(a), allowance, upsell, user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo, plan }));
   }
 
   // The actions behind the website's buttons, shared with the connector (src/mcp.js).
   // Each returns { error } with a message for the person, or the result.
   const ops = {
+    // Requests: customers' AIs file them (send_feedback); admins' AIs handle them.
+    requests: {
+      kinds: REQUEST_KINDS,
+      statuses: REQUEST_STATUSES,
+      counts: () => tickets.counts(),
+      async file(user, { kind, message, app }) {
+        const mineApps = await helpAppsOf(user.email);
+        const r = await tickets.add({ kind, email: user.email, name: user.name, app: mineApps.some((a) => a.slug === app) ? app : null, text: message, plan: billing.enabled() ? billing.planOf(user.email)?.id || null : null, source: 'connector', ip: `ai:${user.email}` });
+        if (r.ticket) tellAdmins(r.ticket, r.ticket.messages[0].text);
+        return r;
+      },
+      list: (q) => tickets.list(q),
+      get: (id) => tickets.get(id),
+      // The person and app behind a request, so the admin's AI can act on it.
+      async context(t) {
+        const person = await registry.getUser(t.email);
+        const l = limits.forEmail(t.email);
+        const out = { requester: { email: t.email, plan: l.plan || l.kind, apps_owned: (await registry.all()).filter((a) => a.createdBy === t.email).length, subscription_status: person?.subscription?.status || null } };
+        const app = t.app ? await registry.get(t.app) : null;
+        if (app) out.app = { app: app.slug, url: app.url, state: app.status, error: app.error || null, asleep: !!app.asleep, paused: app.suspended?.reason || null, database_read_only: !!app.quota?.storageOver, over_month_requests: billing.enabled() && limits.overRequests(app) };
+        return out;
+      },
+      async reply(user, id, text, close) {
+        const r = await tickets.reply(id, { text, by: user.email, close });
+        if (r.ticket) await tellCustomer(r.ticket, r.ticket.messages.at(-1).text, close);
+        return r;
+      },
+      note: (user, id, text) => tickets.reply(id, { text, by: user.email, note: true }),
+      setStatus: (id, status) => tickets.setStatus(id, status),
+    },
     // The connector works only for people who have agreed to the Terms (where they apply).
     termsOk: async (email) => !cfg.requireTerms || hasAccepted(await registry.getUser(email)),
     // For get_factory_status: the setup checks an admin would read on /admin.
@@ -536,7 +595,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     // The sales home page, on its own address (MARKETING_HOST, e.g. appfactory.build).
     // Everything else on that address goes to App Factory itself.
     const host = String(req.headers.host || '').toLowerCase().replace(/:\d+$/, '');
-    if (cfg.marketingHost && host === cfg.marketingHost && p !== '/icon.svg' && p !== '/favicon.ico') {
+    if (cfg.marketingHost && host === cfg.marketingHost && p !== '/icon.svg' && p !== '/favicon.ico' && p !== '/help') {
       if (req.method === 'GET' && p === '/') {
         let plans = [];
         try { plans = await withTimeout(shownPlans(), 8000); } catch { /* shown as "coming soon" */ }
@@ -548,6 +607,38 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       }
       res.writeHead(302, { location: `${cfg.publicUrl}${p}${url.search}` });
       return res.end();
+    }
+
+    // "Get help": anyone can send a request, signed in or not, from either address.
+    if (p === '/help' && (req.method === 'GET' || req.method === 'POST')) {
+      const who = currentUser(req);
+      const helpApps = who ? await helpAppsOf(who.email) : [];
+      const mine = () => (who ? tickets.list({ status: 'all', email: who.email, limit: 10 }) : []);
+      const kindQ = url.searchParams.get('kind') || 'help';
+      if (req.method === 'GET') return send(res, 200, helpPage({ cfg, user: who, apps: helpApps, tickets: mine(), kind: kindQ }));
+      let form;
+      try { form = await readForm(req); } catch { return send(res, 413, helpPage({ cfg, user: who, error: 'That message is too long.' })); }
+      if (form.website) return send(res, 200, helpPage({ cfg, user: who, sent: { id: 'R-0000', email: form.email || '' } })); // a bot filled the hidden field
+      if (who && form.csrf !== who.csrf) return send(res, 403, helpPage({ cfg, user: who, apps: helpApps, error: 'This page was open too long. Please send it again.', text: form.text }));
+      const email = who ? who.email : form.email;
+      const app = who && helpApps.some((a) => a.slug === form.app) ? form.app : null;
+      const plan = billing.enabled() && email ? billing.planOf(email)?.id || null : null;
+      const r = await tickets.add({ kind: form.kind, email, name: who?.name || form.name, app, text: form.text, page: form.page, plan, ip: ipOf(req), source: 'website' });
+      if (r.error) return send(res, 400, helpPage({ cfg, user: who, apps: helpApps, tickets: mine(), kind: form.kind, error: r.error, text: form.text }));
+      tellAdmins(r.ticket, r.ticket.messages[0].text);
+      if (who && !who.guest) return redirect(res, `/?help=${encodeURIComponent(r.ticket.id)}`);
+      return send(res, 200, helpPage({ cfg, user: who, sent: r.ticket }));
+    }
+    const hm = p.match(/^\/help\/(R-\d{1,6})$/);
+    if (hm && req.method === 'POST') {
+      const who = currentUser(req);
+      if (!who) return redirect(res, '/auth/login?next=/help');
+      const form = await readForm(req).catch(() => ({}));
+      if (form.csrf !== who.csrf) return redirect(res, '/help');
+      const r = await tickets.addFromCustomer(hm[1], who.email, form.text);
+      if (r.error) return send(res, 400, helpPage({ cfg, user: who, apps: await helpAppsOf(who.email), tickets: tickets.list({ status: 'all', email: who.email, limit: 10 }), error: r.error }));
+      tellAdmins(r.ticket, form.text, true);
+      return redirect(res, who.guest ? '/help' : `/?help=${encodeURIComponent(r.ticket.id)}`);
     }
 
     // Stripe tells App Factory about payments and cancellations here (signed, no session).
@@ -725,6 +816,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       }
     }
     if (p === '/' && req.method === 'GET') {
+      if (/^R-\d{1,6}$/.test(url.searchParams.get('help') || '')) return renderHome(res, user, { notice: `Thanks, request ${url.searchParams.get('help')} is with us. Our AI reads it first, with a person behind it; the reply comes by email and under Get help → Your requests.` });
       if (url.searchParams.get('welcome') === 'trial') return renderHome(res, user, { notice: `Your free month has started. ${cfg.githubOptional ? 'Connect Claude or ChatGPT' : 'Connect GitHub'} below, then make your app. Your card is charged ${billing.trialDays() ? `on day ${billing.trialDays() + 1}` : 'when the month ends'} unless you cancel under Billing.` });
       if (url.searchParams.get('welcome')) return renderHome(res, user, { notice: `Welcome to ${cfg.orgName} App Factory. Your plan is active: ${cfg.githubOptional ? 'connect Claude' : 'connect GitHub'} below, then make your first app.` });
       return renderHome(res, user, { notice: url.searchParams.get('linked') ? `Your GitHub account is connected. GitHub has emailed you an invitation to join ${cfg.githubOwner}, and one for each app you've been added to: accept them to start.` : null });

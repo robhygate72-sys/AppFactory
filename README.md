@@ -327,6 +327,19 @@ Every app shows it, admins' and invited people's included, unless its owner's pl
 
 The route's rule uses Traefik 3's `HeaderRegexp`. On a proxy that doesn't accept it the route is ignored: the app works, without the line.
 
+## Get help, and requests
+
+Every page (the sales page included) has a big **Get help** button at the bottom right. It opens a panel for four kinds of request: get help, report a bug, request a feature, and a custom factory (Enterprise; the Enterprise card's **Contact us** opens it too). Signed-in people choose which app it's about, and for help and bugs the panel first offers **Ask Claude** / **Ask ChatGPT**: it opens their AI with the problem written out, told to read the app's logs and fix it, and to send it on with `send_feedback` if the fault is in App Factory. Without scripts the button is a link to `/help`, a page with the same form. Visitors give an email; a hidden field and limits per address keep bots out.
+
+Requests are kept in `DATA_DIR/tickets.json` and `SUPPORT_EMAIL` (else the first admin) is emailed about each new one. They are handled from an admin's AI through the connector:
+
+- `list_requests`: open requests (or answered, closed, all), with counts.
+- `get_request`: one in full, with the requester's plan and the state of the app it's about.
+- `reply_request`: emails the reply to the customer and shows it under **Your requests** in their Get help panel; `close: true` marks it done; `note: true` is an internal note that's never sent.
+- `update_request`: change its status.
+
+Customers' own AIs can file requests too, with `send_feedback`. A customer's reply to a request opens it again.
+
 ## Sharing
 
 Every live app has a **Share** button: on a phone it opens the phone's share sheet, elsewhere a panel with the link, Copy, WhatsApp, X, LinkedIn, Facebook and Email. The message carries the sharer's own link to the sales page (`?ref=u-<code>`), and the home page has a **Share AppFactory.build** button with the same link. A visitor's code is kept through sign-in and passed to Stripe with the checkout, and /admin/limits lists visits and plans bought for each code, including each app's "Built with" line.

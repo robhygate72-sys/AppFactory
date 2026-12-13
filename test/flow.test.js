@@ -1435,7 +1435,7 @@ test('an AI tool can make an app, change its code, watch the build and configure
   assert.match(init.json.result.instructions, /read APP\.md and CLAUDE\.md/);
   assert.equal((await rpc(T, 'notifications/initialized', undefined, null)).status, 202);
   const list = (await rpc(T, 'tools/list')).json.result.tools;
-  assert.deepEqual(list.map((x) => x.name), ['whoami', 'list_guidance', 'read_guidance', 'list_apps', 'create_app', 'get_app', 'list_files', 'read_file', 'write_files', 'deploy', 'get_build_status', 'fetch_app_path', 'get_app_logs', 'set_access', 'add_editor', 'remove_editor', 'set_own_web_address', 'set_review', 'enable_storage', 'list_changes', 'get_change', 'update_change', 'combine_changes', 'approve_change', 'reject_change', 'get_factory_status', 'list_settings', 'set_setting']);
+  assert.deepEqual(list.map((x) => x.name), ['whoami', 'list_guidance', 'read_guidance', 'list_apps', 'create_app', 'get_app', 'list_files', 'read_file', 'write_files', 'deploy', 'get_build_status', 'fetch_app_path', 'get_app_logs', 'set_access', 'add_editor', 'remove_editor', 'set_own_web_address', 'set_review', 'enable_storage', 'list_changes', 'get_change', 'update_change', 'combine_changes', 'approve_change', 'reject_change', 'get_factory_status', 'send_feedback', 'list_requests', 'get_request', 'reply_request', 'update_request', 'list_settings', 'set_setting']);
   assert.ok(list.every((x) => x.inputSchema.type === 'object' && x.description.length > 20));
   assert.equal(list.find((x) => x.name === 'read_file').annotations.readOnlyHint, true);
   assert.equal(list.some((x) => /delete|remove_app|open_path/.test(x.name)), false, 'removing an app and opening paths stay on the website');
@@ -2010,3 +2010,27 @@ test('get_factory_status: admins see which App Factory is running and whether it
   assert.equal(v.version, VERSION);
 });
 
+
+test('requests: a customer\'s AI sends one; only an admin\'s AI can list, read and answer it', async () => {
+  const eve = await connectTool((await signIn({ email: 'eve@ewater.services', hd: 'ewater.services' })).cookie);
+  const rob = await connectTool((await signIn({ email: 'rob@ewater.services', hd: 'ewater.services' })).cookie);
+  const E = eve.access_token; const R = rob.access_token;
+  const sent = await tool(E, 'send_feedback', { kind: 'bug', message: 'Builds of pump-log stop at "npm ci" with no error since this morning.', app: 'pump-log' });
+  assert.match(sent.request, /^R-\d{4}$/);
+  assert.match((await tool(E, 'list_requests')).error, /Only App Factory admins/);
+  const list = await tool(R, 'list_requests');
+  const mine = list.requests.find((x) => x.id === sent.request);
+  assert.equal(mine.kind, 'bug');
+  assert.equal(mine.from, 'eve@ewater.services');
+  assert.ok(list.counts.open >= 1);
+  const full = await tool(R, 'get_request', { id: sent.request });
+  assert.equal(full.messages[0].from, 'customer');
+  assert.equal(full.context.requester.email, 'eve@ewater.services');
+  await tool(R, 'reply_request', { id: sent.request, message: 'Looked at the log: a package was too big for the plan. Fixed.', note: true });
+  assert.equal((await tool(R, 'get_request', { id: sent.request })).status, 'open', 'a note sends nothing and changes nothing');
+  const rep = await tool(R, 'reply_request', { id: sent.request, message: 'Thanks Eve, it builds again now.', close: true });
+  assert.equal(rep.status, 'closed');
+  assert.equal(rep.sent_to, 'eve@ewater.services');
+  assert.equal((await tool(R, 'update_request', { id: sent.request, status: 'open' })).status, 'open');
+  assert.ok((await tool(R, 'whoami')).customer_requests.open >= 1);
+});

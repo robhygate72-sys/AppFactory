@@ -124,6 +124,31 @@ const TOOLS = [
     description: 'For App Factory admins. Which version and commit of App Factory itself is running and since when, its own latest builds in Coolify (state, commit, the end of the newest build\'s log) and whether the newest build is the one running, the newest commit on its code, and the state of its setup (sign-in gate, shared storage, buying domain names). Use it after a change to App Factory is pushed, to confirm it built and went live.',
     inputSchema: obj({}),
   },
+  {
+    name: 'send_feedback', title: 'Send a request to AppFactory',
+    description: 'Send AppFactory\'s team a bug report, a feature request, a question, or an enterprise enquiry, as the signed-in person. Use it when the problem is in App Factory itself rather than in the app\'s own code (which you can fix), or when the person asks for something App Factory can\'t do yet. Write it so a busy reader understands it alone: what happened, which app, what you tried. Returns the request\'s number; the reply comes to the person by email and under Get help in App Factory.',
+    inputSchema: obj({ kind: { type: 'string', enum: ['help', 'bug', 'feature', 'enterprise'], description: 'help: a question. bug: something broken in App Factory. feature: something it should do. enterprise: interest in a custom factory.' }, message: str('The request, in plain words. Up to 5,000 characters.'), app: str('Optional. The app it is about, by short name.') }, ['kind', 'message']),
+  },
+  {
+    name: 'list_requests', title: 'List customer requests', read: true,
+    description: 'For App Factory admins. Requests from customers (Get help button, and customers\' AIs): help, bug reports, feature requests and enterprise enquiries, newest activity first, with counts by status. Read one in full with get_request.',
+    inputSchema: obj({ status: { type: 'string', enum: ['open', 'answered', 'closed', 'all'], description: 'Default open: waiting for a reply.' }, kind: { type: 'string', enum: ['help', 'bug', 'feature', 'enterprise'], description: 'Optional: only this kind.' }, limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Default 50.' } }),
+  },
+  {
+    name: 'get_request', title: 'Read a customer request', read: true,
+    description: 'For App Factory admins. One request in full: every message, internal notes, the requester\'s plan, and the state of the app it is about (live, error, asleep, paused, over a limit), so you can look into it with get_app, get_app_logs and the other tools before replying.',
+    inputSchema: obj({ id: str('The request number, e.g. "R-0012".') }, ['id']),
+  },
+  {
+    name: 'reply_request', title: 'Reply to a customer request',
+    description: 'For App Factory admins. Send a reply to the customer: it is emailed to them and shown under Get help in App Factory, and the request becomes "answered" (or "closed" with close: true). With note: true it is an internal note instead, never sent. Write as AppFactory.build, warmly and plainly; say what was done or what they should do. Confirm the wording with the admin before sending unless they have said to reply on their behalf.',
+    inputSchema: obj({ id: str('The request number, e.g. "R-0012".'), message: str('The reply (or note).'), close: { type: 'boolean', description: 'Optional. true: the request is done.' }, note: { type: 'boolean', description: 'Optional. true: an internal note, not sent to the customer.' } }, ['id', 'message']),
+  },
+  {
+    name: 'update_request', title: 'Change a request\'s status',
+    description: 'For App Factory admins. Mark a request open, answered or closed without sending anything.',
+    inputSchema: obj({ id: str('The request number, e.g. "R-0012".'), status: { type: 'string', enum: ['open', 'answered', 'closed'], description: 'The new status.' } }, ['id', 'status']),
+  },
   { name: 'list_settings', title: 'List settings', read: true, description: 'The names of the app\'s settings (environment variables). Values are never shown.', inputSchema: obj({ app: APP }, ['app']) },
   {
     name: 'set_setting', title: 'Change a setting', description: 'Set one of the app\'s settings (an environment variable), then restart the app so it takes effect. For an API key or password, ask the person for it; never invent one, and never write it into a file.',
@@ -139,7 +164,7 @@ How to work:
 2. Before changing code, read APP.md and CLAUDE.md with read_file. They say how App Factory apps work and what must not be changed.
 3. Change code with write_files (send whole files, several at once). Then call get_build_status until the newest build has finished; if it failed, read the log, fix the code and write again.
 4. Use get_app_logs for errors after the app has started, and fetch_app_path to see what the running app actually serves (a page, its JSON, a picture).
-5. Admins: get_factory_status says whether a change to App Factory itself has built and is the version running.
+5. Admins: get_factory_status says whether a change to App Factory itself has built and is the version running.\n6. Admins: customer requests (help, bugs, feature requests, enterprise enquiries) are handled with list_requests, get_request, reply_request and update_request. Look into each with the app tools before replying.\n\nWhen the fault is in App Factory itself rather than the app's code, or the person wants something App Factory can't do, send it to the AppFactory team with send_feedback.
 
 When review is on, each person's changes wait on their own branch. If you act for the app's owner you run the review:
 1. list_changes shows every waiting change and which ones touch the same files. get_change shows one in full.
@@ -337,8 +362,39 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
         apps_you_own: (await registry.all()).filter((a) => a.createdBy === user.email).length,
         max_apps: ops.maxApps ? ops.maxApps(user) : user.isAdmin ? null : cfg.maxAppsPerUser,
         ...(ops.limits?.forEmail(user.email).kind === 'plan' ? { plan: planSummary(ops.limits.forEmail(user.email), user.email) } : {}),
+        ...(user.isAdmin && ops.requests ? { customer_requests: ops.requests.counts() } : {}),
         app_factory: cfg.publicUrl,
       };
+    },
+
+    async send_feedback(user, { kind, message, app }) {
+      if (!ops.requests) fail('Requests are not available here.');
+      const r = await ops.requests.file(user, { kind, message, app });
+      if (r.error) fail(r.error);
+      return { request: r.ticket.id, status: r.ticket.status, note: 'Sent. The reply comes to the person by email and under Get help in App Factory.' };
+    },
+    async list_requests(user, { status = 'open', kind, limit = 50 } = {}) {
+      if (!user.isAdmin) fail('Only App Factory admins can see customer requests. To send one, use send_feedback.');
+      const list = ops.requests.list({ status, kind: kind || null, limit });
+      return { counts: ops.requests.counts(), requests: list.map((t) => ({ id: t.id, kind: t.kind, status: t.status, from: t.email, plan: t.plan, app: t.app, subject: t.subject, messages: t.messages.filter((m) => m.from !== 'note').length, last_from: [...t.messages].reverse().find((m) => m.from !== 'note')?.from === 'admin' ? 'us' : 'customer', created: t.created, updated: t.updated, via: t.source })) };
+    },
+    async get_request(user, { id }) {
+      if (!user.isAdmin) fail('Only App Factory admins can read customer requests.');
+      const t = ops.requests.get(id);
+      if (!t) fail(`There is no request ${id}.`);
+      return { ...t, messages: t.messages.map((m) => ({ from: m.from === 'admin' ? 'us' : m.from, by: m.by || undefined, at: m.at, text: m.text })), context: await ops.requests.context(t) };
+    },
+    async reply_request(user, { id, message, close = false, note = false }) {
+      if (!user.isAdmin) fail('Only App Factory admins can reply to customer requests.');
+      const r = note ? await ops.requests.note(user, id, message) : await ops.requests.reply(user, id, message, close);
+      if (r.error) fail(r.error);
+      return { id: r.ticket.id, status: r.ticket.status, sent_to: note ? null : r.ticket.email, note: note ? 'Saved as an internal note; nothing was sent.' : 'Emailed to the customer and shown under Get help.' };
+    },
+    async update_request(user, { id, status }) {
+      if (!user.isAdmin) fail('Only App Factory admins can change customer requests.');
+      const r = await ops.requests.setStatus(id, status);
+      if (r.error) fail(r.error);
+      return { id: r.ticket.id, status: r.ticket.status };
     },
 
     async list_guidance(user) {

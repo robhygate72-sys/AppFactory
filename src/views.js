@@ -11,7 +11,10 @@ let ICON = '';
 let HEADER_BRAND = 'eWATER';
 // Links to the Terms and policies in every footer, where App Factory asks people to agree to them.
 let LEGAL = false;
+// The "Get help" button on every page needs the settings (for the connector's address).
+let HELP_CFG = null;
 export function setBrand(cfg) {
+  HELP_CFG = cfg;
   BRAND = cfg.orgName || 'eWATER';
   // "AppFactory.build App Factory" says the name twice: a name that already is App Factory
   // is left out of the header.
@@ -82,13 +85,13 @@ footer{max-width:920px;margin:0 auto;padding:0 16px 24px;color:var(--muted);font
 @media (max-width:600px){.app-body{grid-template-columns:1fr}.app-body>div:last-child{order:-1;text-align:left;display:flex;gap:8px;flex-wrap:wrap;align-items:center}.app-body>div:last-child form{margin-top:0!important}.apps-bar input{width:100%}.editor{flex-direction:column;align-items:flex-start}.editor-actions{gap:14px}}
 `;
 
-export function layout({ title, user, body, refresh }) {
+export function layout({ title, user, body, refresh, help = null, noHelp = false }) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)} · App Factory</title>${refresh ? `<meta http-equiv="refresh" content="${refresh}">` : ''}${ICON ? `<link rel="icon" href="${ICON}" type="image/svg+xml"><link rel="alternate icon" href="/favicon.ico">` : ''}<style>${css}</style></head><body>
 <header>${ICON ? `<img src="${ICON}" alt="" style="width:32px;height:32px;border-radius:8px">` : ''}<div class="logo">${HEADER_BRAND ? `${esc(HEADER_BRAND)} ` : ''}<span>App Factory</span></div><div class="sp"></div>
 ${user ? `${user.isAdmin ? '<a href="/admin">Admin</a>' : ''}<a href="/">Apps</a>${user.picture ? `<img src="${esc(user.picture)}" alt="">` : ''}<form method="post" action="/auth/logout" style="margin:0"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><button class="ghost" style="padding:4px 10px;font-size:13px">Sign out</button></form>` : ''}
 </header><main>${body}</main>
-<footer>${LEGAL ? `<div style="margin-bottom:6px">${legalLinks()}</div>` : ''}App Factory ${esc(VERSION)}</footer></body></html>`;
+<footer>${LEGAL ? `<div style="margin-bottom:6px">${legalLinks()}</div>` : ''}App Factory ${esc(VERSION)}</footer>${noHelp || !HELP_CFG ? '' : helpWidget({ cfg: HELP_CFG, user, ...(help || {}) })}</body></html>`;
 }
 
 // One of the Terms or policies, as a page anyone can read without signing in.
@@ -644,7 +647,7 @@ export function connectPage({ user, cfg, request, q }) {
   });
 }
 
-export function homePage({ user, cfg, apps, live, error, notice, form = {}, missing = [], profile = {}, waiting = [], perms, reviews = {}, storageReady = false, connector = null, plan = null, upsell = null, refCode = '', limitsOf = null, allowance = null, isOver = null, domainInfo = null }) {
+export function homePage({ user, cfg, apps, live, error, notice, form = {}, missing = [], profile = {}, waiting = [], perms, reviews = {}, storageReady = false, connector = null, plan = null, upsell = null, refCode = '', limitsOf = null, allowance = null, isOver = null, domainInfo = null, myTickets = [] }) {
   const busy = apps.some((a) => ['queued', 'provisioning', 'building', 'checking'].includes(a.status));
   const mine = apps.filter((a) => a.createdBy === user.email);
   const editing = apps.filter((a) => a.createdBy !== user.email && (a.editors || []).some((e) => e.email === user.email));
@@ -655,6 +658,7 @@ export function homePage({ user, cfg, apps, live, error, notice, form = {}, miss
   const planName = plan?.id ? plan.id.charAt(0).toUpperCase() + plan.id.slice(1) : '';
   return layout({
     title: 'Apps',
+    help: { apps: [...mine, ...editing], tickets: myTickets },
     user,
     refresh: busy ? 5 : 0,
     body: `<div class="hello"><h1>Hi ${esc(user.name.split(' ')[0])}</h1><span class="sp"></span>
@@ -921,7 +925,7 @@ export function plansPage({ user, cfg, plans, chosen, error, trial = null }) {
     body: `<style>${planCss}</style><h1>Choose a plan, ${esc(user.name.split(' ')[0])}</h1>
 <p class="lead">You're signed in as <b>${esc(user.email)}</b>. Pick a plan to start making apps. Payment is handled by Stripe, and you can change or cancel at any time.</p>
 ${error ? `<div class="err">${esc(error)}</div>` : ''}
-${plans.length ? `<div class="plans">${trial ? trialCard(trial, '/billing/start?plan=trial') : ''}${planCards(plans, { action: (p) => `/billing/start?plan=${encodeURIComponent(p.id)}`, chosen })}</div>` : '<div class="card">Plans are being set up. Please check back soon.</div>'}
+${plans.length ? `<div class="plans">${trial ? trialCard(trial, '/billing/start?plan=trial') : ''}${planCards(plans, { action: (p) => `/billing/start?plan=${encodeURIComponent(p.id)}`, chosen })}${enterpriseCard()}</div>` : '<div class="card">Plans are being set up. Please check back soon.</div>'}
 ${LEGAL ? `<p class="meta">Your plan renews monthly until you cancel. ${legalLinks()}</p>` : ''}
 <p class="meta">Wrong account? <form method="post" action="/auth/logout" style="display:inline"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><button class="ghost small">Sign out</button></form></p>`,
   });
@@ -1071,7 +1075,7 @@ ${db ? '<div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="
 
 <section class="dark" id="plans"><div class="wrap">
 <h2>Plans</h2><p class="sub">Pick the plan that fits how many apps you want to run. Change or cancel any time.</p>
-${plans.length ? `<div class="plans">${trial ? trialCard(trial, `${f}/billing/start?plan=trial${r ? `&${r}` : ''}`) : ''}${planCards(plans, { action: (p) => `${f}/billing/start?plan=${encodeURIComponent(p.id)}${r ? `&${r}` : ''}`, cta: 'Start with' })}</div><p class="sub" style="font-size:14px;margin:0">Payments are handled securely by Stripe.</p>` : `<div class="plan" style="max-width:520px"><h3>Plans are on their way</h3><p class="plan-desc">Sign in now and you'll be able to choose one as soon as they open.</p><a class="btn" href="${esc(login)}">Sign in</a></div>`}
+${plans.length ? `<div class="plans">${trial ? trialCard(trial, `${f}/billing/start?plan=trial${r ? `&${r}` : ''}`) : ''}${planCards(plans, { action: (p) => `${f}/billing/start?plan=${encodeURIComponent(p.id)}${r ? `&${r}` : ''}`, cta: 'Start with' })}${enterpriseCard()}</div><p class="sub" style="font-size:14px;margin:0">Payments are handled securely by Stripe.</p>` : `<div class="plan" style="max-width:520px"><h3>Plans are on their way</h3><p class="plan-desc">Sign in now and you'll be able to choose one as soon as they open.</p><a class="btn" href="${esc(login)}">Sign in</a></div>`}
 </div></section>
 
 <section><div class="wrap" style="max-width:820px">
@@ -1088,7 +1092,7 @@ ${trial ? `<details><summary>Is there a free trial?</summary><p>Yes: ${esc(trial
 </div></section>
 
 <div class="wrap"><footer><span>${name}</span><span class="sp" style="flex:1"></span>${shareBox({ url: `https://${cfg.marketingHost || new URL(f).host}/${r ? `?${r}` : ''}`, title: cfg.orgName || 'App Factory', text: `The app you keep wishing you had, built today: describe it and your AI builds it. ${cfg.orgName || 'App Factory'} works with Claude and ChatGPT.`, label: 'Share' })}<a href="${esc(login)}">Sign in</a><a href="#plans">Plans</a></footer>${cfg.requireTerms ? `<p style="font-size:13px;color:var(--muted);padding:0 0 28px;margin:0;display:flex;gap:6px 14px;flex-wrap:wrap">${DOCS.map(([slug, title]) => `<a href="/${slug}" style="color:inherit">${esc(title)}</a>`).join('')}</p>` : ''}</div>
-${shareScript}</body></html>`;
+${shareScript}${helpWidget({ cfg })}</body></html>`;
 }
 
 // Admin: what each plan may use, how full the server is, the build queue, and every app
@@ -1132,5 +1136,110 @@ ${report.apps.map((a) => `<tr><td><b>${esc(a.slug)}</b></td><td class="meta">${e
 </table></div>
 <h2>Share links</h2>
 <div class="card">${Object.keys(report.refs).length ? `<table><tr><th>Code</th><th>Visits to the sales page</th><th>Plans bought</th></tr>${Object.entries(report.refs).sort((x, y) => (y[1].signups - x[1].signups) || (y[1].visits - x[1].visits)).slice(0, 50).map(([k, v]) => `<tr><td><code>${esc(k)}</code> <span class="meta">${k.startsWith('app-') ? 'the "Built with" line of that app' : 'a customer\'s share link'}</span></td><td>${esc(v.visits || 0)}</td><td>${esc(v.signups || 0)}</td></tr>`).join('')}</table>` : '<span class="meta">Nobody has arrived from a share link or a "Built with" line yet.</span>'}</div>`,
+  });
+}
+
+// ---- Get help: the big button at the bottom right of every page ----
+//
+// One self-contained widget (its own styles, so it looks the same on the sales page and
+// inside App Factory). It posts to /help. AI first: for a problem with an app, it offers
+// to hand the problem to the person's own AI (which can read the app's logs and fix it)
+// before sending it to us. Everything sent here reaches the admins' AI through the
+// connector (list_requests).
+const HELP_KINDS = [['help', 'Get help'], ['bug', 'Report a bug'], ['feature', 'Request a feature'], ['enterprise', 'Custom factory']];
+const HELP_HINT = {
+  help: 'What are you trying to do, and what is getting in the way?',
+  bug: 'What happened, and what did you expect? Which app, and which page?',
+  feature: 'What would you like App Factory to do, and what would it help you with?',
+  enterprise: 'Tell us about your organisation and what you would like your own factory to do: how many people, your sign-in, your brand, where it should run.',
+};
+const ago = (iso) => {
+  const m = Math.round((Date.now() - Date.parse(iso)) / 60000);
+  return m < 60 ? `${Math.max(1, m)} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
+};
+
+export function helpForm({ cfg, user = null, apps = [], kind = 'help', action = '/help', page = '', error = '', text = '' }) {
+  const k = HELP_KINDS.some(([x]) => x === kind) ? kind : 'help';
+  return `<form method="post" action="${esc(action)}" class="afh-form">
+${user ? `<input type="hidden" name="csrf" value="${esc(user.csrf)}">` : ''}<input type="hidden" name="page" value="${esc(page)}">
+<div class="afh-kinds" role="radiogroup" aria-label="What do you need?">${HELP_KINDS.map(([v, l]) => `<label><input type="radio" name="kind" value="${v}"${v === k ? ' checked' : ''}><span>${esc(l)}</span></label>`).join('')}</div>
+${error ? `<div class="afh-err">${esc(error)}</div>` : ''}
+${apps.length ? `<label class="afh-l">Which app? <select name="app"><option value="">Not about one app</option>${apps.map((a) => `<option value="${esc(a.slug)}">${esc(a.name)}</option>`).join('')}</select></label>` : ''}
+<label class="afh-l"><span class="afh-q" data-hints='${esc(JSON.stringify(HELP_HINT))}'>${esc(HELP_HINT[k])}</span><textarea name="text" rows="5" maxlength="5000" required>${esc(text)}</textarea></label>
+${user ? '' : '<label class="afh-l">Your email <input type="email" name="email" required autocomplete="email" placeholder="name@company.com"></label><label class="afh-l">Your name <input name="name" autocomplete="name"></label>'}
+<input name="website" tabindex="-1" autocomplete="off" class="afh-hp" aria-hidden="true">
+${user ? `<div class="afh-ai"><b>Fastest fix: ask your AI.</b> It can read your app's logs and change its code right now. <span class="afh-ai-links"><a href="#" data-ai="claude">Ask Claude</a> <a href="#" data-ai="chatgpt">Ask ChatGPT</a></span><span class="afh-brief" hidden>${esc(connectorBrief(cfg))}</span></div>` : ''}
+<button type="submit" class="afh-send">Send to ${esc(BRAND)}</button>
+<p class="afh-m">Read by our AI first, with a person behind it. Replies come by email${user ? ' and appear under Your requests' : ''}.</p>
+</form>`;
+}
+
+function myRequests({ user, tickets = [] }) {
+  if (!tickets.length) return '';
+  return `<div class="afh-mine"><b>Your requests</b>${tickets.slice(0, 5).map((t) => {
+    const last = [...t.messages].reverse().find((m) => m.from !== 'note');
+    return `<details><summary><span class="afh-st afh-${esc(t.status)}">${esc(t.status)}</span> ${esc(t.id)} · ${esc(t.subject)}</summary>
+${t.messages.filter((m) => m.from !== 'note').map((m) => `<p class="afh-msg${m.from === 'admin' ? ' afh-us' : ''}"><small>${m.from === 'admin' ? esc(BRAND) : 'You'} · ${esc(ago(m.at))}</small><br>${esc(m.text).replace(/\n/g, '<br>')}</p>`).join('')}
+${last ? '' : ''}<form method="post" action="/help/${esc(t.id)}"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><textarea name="text" rows="2" maxlength="5000" placeholder="Add a message"></textarea><button type="submit" class="afh-send afh-small">Send</button></form></details>`;
+  }).join('')}</div>`;
+}
+
+const helpCss = `.afh-btn{position:fixed;right:20px;bottom:20px;z-index:9999;display:flex;align-items:center;gap:8px;background:#0E1A2B;color:#fff;border:0;border-radius:999px;padding:16px 24px;font:600 17px/1 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;box-shadow:0 8px 24px rgba(14,26,43,.28);cursor:pointer;text-decoration:none}
+.afh-btn:hover{background:#1b2c44}.afh-btn i{display:inline-flex;width:24px;height:24px;border-radius:50%;background:#FFB020;color:#0E1A2B;align-items:center;justify-content:center;font-style:normal;font-weight:800}
+.afh-panel{position:fixed;right:20px;bottom:84px;z-index:9999;width:min(420px,calc(100vw - 24px));max-height:calc(100vh - 110px);overflow:auto;background:#fff;color:#0E1A2B;border:1px solid #dde5ea;border-radius:16px;box-shadow:0 16px 48px rgba(14,26,43,.22);padding:18px;font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;text-align:left}
+.afh-panel h2{margin:0 0 10px;font-size:19px}.afh-x{float:right;background:none;border:0;font-size:22px;line-height:1;cursor:pointer;color:#4A5A6E;padding:0 4px}
+.afh-kinds{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:0 0 10px}.afh-kinds label{display:block;cursor:pointer}.afh-kinds input{position:absolute;opacity:0}
+.afh-kinds span{display:block;border:1px solid #dde5ea;border-radius:10px;padding:8px 10px;font-size:14px;text-align:center}.afh-kinds input:checked+span{border:2px solid #0E1A2B;padding:7px 9px;font-weight:600}.afh-kinds input:focus-visible+span{outline:2px solid #FFB020}
+.afh-l{display:block;margin:8px 0;font-size:14px;color:#4A5A6E}.afh-l textarea,.afh-l input,.afh-l select{display:block;width:100%;margin-top:4px;padding:9px 11px;border:1px solid #dde5ea;border-radius:8px;font:inherit;color:#0E1A2B;background:#fff;box-sizing:border-box}
+.afh-hp{position:absolute;left:-5000px;width:1px;height:1px}.afh-err{background:#fdecea;color:#b42318;border-radius:8px;padding:8px 10px;margin:6px 0;font-size:14px}
+.afh-ai{background:#FFF6E0;border-radius:10px;padding:10px 12px;margin:10px 0;font-size:14px}.afh-ai-links{display:inline-flex;gap:10px;margin-left:4px}.afh-ai a{font-weight:600;color:#0E1A2B}
+.afh-send{display:block;width:100%;background:#0E1A2B;color:#fff;border:0;border-radius:10px;padding:12px;font:600 16px system-ui,-apple-system,Segoe UI,Roboto,sans-serif;cursor:pointer;margin-top:10px}.afh-small{width:auto;padding:7px 14px;font-size:14px;margin-top:6px}
+.afh-m{margin:8px 0 0;font-size:13px;color:#4A5A6E}.afh-mine{margin-top:16px;border-top:1px solid #dde5ea;padding-top:12px;font-size:14px}.afh-mine details{margin:8px 0}.afh-mine summary{cursor:pointer}
+.afh-msg{margin:8px 0;padding:8px 10px;border-radius:8px;background:#f4f8fa}.afh-us{background:#eef6ff}.afh-st{display:inline-block;font-size:12px;border-radius:6px;padding:1px 6px;background:#eef3f6}.afh-open{background:#FFF6E0}.afh-answered{background:#e8f6ee}
+@media(max-width:520px){.afh-btn{right:12px;bottom:12px;padding:14px 20px}.afh-panel{right:12px;bottom:76px}}`;
+
+// The button, its panel, and the script that opens it. Without scripts the button is a
+// plain link to /help, a page with the same form.
+export function helpWidget({ cfg, user = null, apps = [], tickets = [], page = '' }) {
+  return `<style>${helpCss}</style>
+<a class="afh-btn" href="/help" id="afh-open" aria-haspopup="dialog" aria-controls="afh-panel"><i aria-hidden="true">?</i>Get help</a>
+<div class="afh-panel" id="afh-panel" role="dialog" aria-label="Get help" hidden><button type="button" class="afh-x" id="afh-close" aria-label="Close">×</button><h2>How can we help?</h2>
+${helpForm({ cfg, user, apps, page })}${user ? myRequests({ user, tickets }) : ''}</div>
+<script>
+(function(){var b=document.getElementById('afh-open'),p=document.getElementById('afh-panel');if(!b||!p)return;
+function open(kind){p.hidden=false;if(kind){var r=p.querySelector('input[name=kind][value='+kind+']');if(r){r.checked=true;hint()}}var t=p.querySelector('textarea[name=text]');if(t)t.focus()}
+function hint(){var q=p.querySelector('.afh-q'),k=p.querySelector('input[name=kind]:checked'),ai=p.querySelector('.afh-ai');if(q&&k){try{q.textContent=JSON.parse(q.getAttribute('data-hints'))[k.value]}catch(e){}}if(ai)ai.hidden=!(k&&(k.value==='help'||k.value==='bug'))}
+b.addEventListener('click',function(e){e.preventDefault();p.hidden?open():p.hidden=true});
+document.getElementById('afh-close').addEventListener('click',function(){p.hidden=true;b.focus()});
+document.addEventListener('keydown',function(e){if(e.key==='Escape'&&!p.hidden){p.hidden=true;b.focus()}});
+p.addEventListener('change',function(e){if(e.target.name==='kind')hint()});hint();
+var pg=p.querySelector('input[name=page]');if(pg&&!pg.value)pg.value=location.pathname;
+document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('[data-help]');if(a){e.preventDefault();open(a.getAttribute('data-help'))}
+var ai=e.target.closest&&e.target.closest('[data-ai]');if(ai){e.preventDefault();var f=p.querySelector('.afh-form'),txt=f.text.value.trim(),app=f.app?f.app.value:'';
+var q=(app?'My app "'+app+'" on ${esc(BRAND)}':'I am using ${esc(BRAND)}')+(txt?' has a problem: '+txt:'. I need help.')+'\\n\\nUse the App Factory connector: get_app'+(app?' and get_app_logs for '+app:'')+' first, find the cause and fix it if it is in my app. If the fault is in App Factory itself rather than my app, tell me, and file it with send_feedback.\\n\\n'+p.querySelector('.afh-brief').textContent;
+window.open(ai.getAttribute('data-ai')==='claude'?'https://claude.ai/new?q='+encodeURIComponent(q):'https://chatgpt.com/?q='+encodeURIComponent(q),'_blank','noopener')}});
+if(location.hash==='#help')open();var m=location.hash.match(/^#help-(\\w+)$/);if(m)open(m[1]);})();
+</script>`;
+}
+
+// The enterprise card that sits after the plans.
+export function enterpriseCard() {
+  return `<div class="plan">
+<h3>Enterprise</h3>
+<p class="plan-desc">A custom factory: your own App Factory, built around your organisation.</p>
+<div class="price">Let's talk</div>
+<ul><li>Your own factory on its own servers, in the region you choose</li><li>Your brand and your web address</li><li>Sign-in with your company's accounts, only your people</li><li>Your own rules and templates for every app the AI builds</li><li>Limits and apps set for you, no "Built with" line</li><li>Connections to your own systems and data</li><li>Priority support and a named contact</li></ul>
+<a class="btn ghost" href="/help?kind=enterprise" data-help="enterprise">Contact us</a></div>`;
+}
+
+// /help without scripts, and the answer after sending.
+export function helpPage({ cfg, user = null, apps = [], tickets = [], kind = 'help', error = '', text = '', sent = null }) {
+  return layout({
+    title: sent ? 'Request sent' : 'Get help',
+    user,
+    noHelp: true,
+    body: `<style>${helpCss}.afh-page{max-width:560px}</style><div class="card afh-page">
+${sent ? `<h1>Thanks, it's with us</h1><p class="lead">Your request is <b>${esc(sent.id)}</b>. Our AI reads it first, with a person behind it, and the reply comes to <b>${esc(sent.email)}</b>${user ? ' and under Your requests' : ''}.</p><p><a class="btn" href="/">${user ? 'Back to your apps' : 'Back'}</a></p>`
+    : `<h1>How can we help?</h1>${helpForm({ cfg, user, apps, kind, error, text })}${user ? myRequests({ user, tickets }) : ''}`}</div>`,
   });
 }

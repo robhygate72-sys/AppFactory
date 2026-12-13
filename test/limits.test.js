@@ -573,3 +573,68 @@ test('free month: card taken through a Stripe trial, tight limits while it runs,
   // The admin page lists the trial plan with its limits.
   assert.ok(srv.limits.planIds().includes('trial'));
 });
+
+test('Get help: a button on every page, anyone can send a request, enterprise is a card, and customers see replies', async (t) => {
+  const { createApp } = await import('../src/server.js');
+  const dir = await tmp();
+  const mail = [];
+  const cfg = loadConfig({ ...base, DATA_DIR: dir, STRIPE_SECRET_KEY: 'sk_test', PLANS: 'starter=price_s:2,pro=price_p:5', SUPPORT_EMAIL: 'help@appfactory.build' });
+  const stripeFetch = async (u) => (String(u).includes('/v1/prices/') ? { ok: true, json: async () => ({ unit_amount: 1500, currency: 'gbp', recurring: { interval: 'month' } }) } : { ok: false, json: async () => ({}) });
+  const srv = createApp(cfg, { log: quiet, stripeFetch, host: bigHost, mailer: { enabled: () => true, notify: async (to, subject, lines) => { mail.push({ to, subject, lines }); return true; }, tellAdded: async () => ({ sent: [], notSent: [] }) } });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => { srv.closeAllConnections?.(); srv.close(); });
+  const port = srv.address().port;
+  const req = (h, p, { method = 'GET', body = null, cookie = '' } = {}) => new Promise((resolve, reject) => {
+    const r = http.request({ host: '127.0.0.1', port, path: p, method, headers: { host: h, ...(cookie ? { cookie } : {}), ...(body ? { 'content-type': 'application/x-www-form-urlencoded', 'content-length': Buffer.byteLength(body) } : {}) } }, (res) => { let b = ''; res.on('data', (c) => { b += c; }); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: b })); });
+    r.on('error', reject); if (body) r.write(body); r.end();
+  });
+  const form = (o) => new URLSearchParams(o).toString();
+
+  // The sales page: the button, and an Enterprise card after the plans.
+  const landing = (await req('appfactory.build', '/')).body;
+  assert.match(landing, /class="afh-btn" href="\/help"[^>]*><i aria-hidden="true">\?<\/i>Get help<\/a>/);
+  assert.match(landing, /<h3>Enterprise<\/h3>\n<p class="plan-desc">A custom factory/);
+  assert.match(landing, /data-help="enterprise">Contact us<\/a>/);
+  assert.match(landing, /name="kind" value="feature"/);
+
+  // Anyone can send one from the sales page; the help inbox hears about it.
+  let r = await req('appfactory.build', '/help', { method: 'POST', body: form({ kind: 'enterprise', email: 'cto@bigco.com', name: 'Sam', text: 'We would like our own factory for 300 staff, signing in with Microsoft.' }) });
+  assert.equal(r.status, 200);
+  assert.match(r.body, /Thanks, it&#39;s with us|Thanks, it's with us/);
+  const id = /<b>(R-\d{4})<\/b>/.exec(r.body)[1];
+  assert.equal(mail.at(-1).to, 'help@appfactory.build');
+  assert.match(mail.at(-1).subject, new RegExp(`\\[${id}\\] Custom factory \\(Enterprise\\): We would like`));
+  assert.doesNotMatch(r.body, /class="afh-btn"/, 'no floating button on the help page itself');
+
+  // Bots that fill the hidden field, and empty or emailless requests, get nowhere.
+  const before = mail.length;
+  await req('appfactory.build', '/help', { method: 'POST', body: form({ kind: 'help', email: 'x@y.com', text: 'Buy cheap things', website: 'http://spam' }) });
+  assert.equal(mail.length, before);
+  r = await req('appfactory.build', '/help', { method: 'POST', body: form({ kind: 'help', text: 'Help me please' }) });
+  assert.equal(r.status, 400);
+  assert.match(r.body, /Enter your email address/);
+
+  // A signed-in person: their apps to choose from, the AI shortcut, and their requests.
+  const pat = `af_session=${encodeURIComponent(sign(cfg.sessionSecret, { email: 'friend@gmail.com', name: 'Pat Friend', sid: 's1' }, 3600))}`;
+  const home = (await req('factory.appfactory.build', '/', { cookie: pat })).body;
+  assert.match(home, /class="afh-btn"/);
+  assert.match(home, /data-ai="claude">Ask Claude<\/a> <a href="#" data-ai="chatgpt">Ask ChatGPT<\/a>/);
+  const csrf = /name="csrf" value="([^"]+)"/.exec(home)[1];
+  r = await req('factory.appfactory.build', '/help', { method: 'POST', cookie: pat, body: form({ csrf, kind: 'feature', text: 'Please add file uploads to apps.' }) });
+  assert.equal(r.status, 303);
+  const fid = /help=(R-\d{4})/.exec(r.headers.location)[1];
+  r = await req('factory.appfactory.build', `/?help=${fid}`, { cookie: pat });
+  assert.match(r.body, new RegExp(`Thanks, request ${fid} is with us`));
+  assert.match(r.body, new RegExp(`${fid} · Please add file uploads to apps\\.`), 'listed under Your requests');
+  r = await req('factory.appfactory.build', '/help', { method: 'POST', cookie: pat, body: form({ csrf: 'wrong', kind: 'help', text: 'Hello there' }) });
+  assert.equal(r.status, 403);
+
+  // They add to it; it reopens and the inbox hears.
+  r = await req('factory.appfactory.build', `/help/${fid}`, { method: 'POST', cookie: pat, body: form({ csrf, text: 'Pictures mostly, up to 5 MB.' }) });
+  assert.equal(r.status, 303);
+  assert.match(mail.at(-1).subject, new RegExp(`\\[${fid}\\] New message on`));
+
+  // /help works without scripts, with the kind chosen.
+  r = await req('factory.appfactory.build', '/help?kind=enterprise');
+  assert.match(r.body, /value="enterprise" checked/);
+});
