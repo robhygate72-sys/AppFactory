@@ -1435,7 +1435,7 @@ test('an AI tool can make an app, change its code, watch the build and configure
   assert.match(init.json.result.instructions, /read APP\.md and CLAUDE\.md/);
   assert.equal((await rpc(T, 'notifications/initialized', undefined, null)).status, 202);
   const list = (await rpc(T, 'tools/list')).json.result.tools;
-  assert.deepEqual(list.map((x) => x.name), ['whoami', 'list_guidance', 'read_guidance', 'list_apps', 'create_app', 'get_app', 'list_files', 'read_file', 'write_files', 'deploy', 'get_build_status', 'fetch_app_path', 'get_app_logs', 'set_access', 'add_editor', 'remove_editor', 'set_own_web_address', 'set_review', 'enable_storage', 'list_changes', 'get_change', 'update_change', 'combine_changes', 'approve_change', 'reject_change', 'get_factory_status', 'send_feedback', 'list_requests', 'get_request', 'reply_request', 'update_request', 'list_settings', 'set_setting']);
+  assert.deepEqual(list.map((x) => x.name), ['whoami', 'list_guidance', 'read_guidance', 'list_apps', 'create_app', 'get_app', 'list_files', 'read_file', 'write_files', 'deploy', 'get_build_status', 'fetch_app_path', 'get_app_logs', 'set_access', 'add_editor', 'remove_editor', 'set_own_web_address', 'set_review', 'enable_storage', 'list_changes', 'get_change', 'update_change', 'combine_changes', 'approve_change', 'reject_change', 'get_factory_status', 'send_feedback', 'list_requests', 'get_request', 'reply_request', 'update_request', 'list_settings', 'request_secret', 'set_setting']);
   assert.ok(list.every((x) => x.inputSchema.type === 'object' && x.description.length > 20));
   assert.equal(list.find((x) => x.name === 'read_file').annotations.readOnlyHint, true);
   assert.equal(list.some((x) => /delete|remove_app|open_path/.test(x.name)), false, 'removing an app and opening paths stay on the website');
@@ -1509,6 +1509,30 @@ test('an AI tool can make an app, change its code, watch the build and configure
   const names = await tool(T, 'list_settings', { app: 'pump-log' });
   assert.deepEqual(names.settings, ['AF_IDENTITY_SECRET', 'MAPS_KEY']);
   assert.doesNotMatch(JSON.stringify(names), /abc123|hidden/);
+  // A secret asked for from the app's card: the owner types it there, and it never comes back to the AI.
+  const ask = await tool(T, 'request_secret', { app: 'pump-log', name: 'STRIPE_KEY', reason: 'Takes card payments. Create a key in Stripe.' });
+  assert.equal(ask.requested, true);
+  assert.match((await tool(T, 'request_secret', { app: 'pump-log', name: 'PORT', reason: 'x' })).error, /set by App Factory/);
+  assert.deepEqual((await tool(T, 'list_settings', { app: 'pump-log' })).secrets_waiting_for_owner, ['STRIPE_KEY']);
+  const card = await (await fetch(factoryUrl, { headers: { cookie: me.cookie } })).text();
+  assert.match(card, /Waiting for you/);
+  assert.match(card, /type="password" name="value"/);
+  const csrfD = csrfFrom(card);
+  const putSecret = (fields, cookie = me.cookie) => fetch(`${factoryUrl}/apps/pump-log/secrets`, { method: 'POST', redirect: 'manual', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ csrf: csrfD, ...fields }) });
+  for (const bad of [{ name: 'lower', value: 'x' }, { name: 'PORT', value: 'x' }, { name: 'STRIPE_KEY', value: '' }, { name: 'STRIPE_KEY', value: 'a\nb' }]) assert.equal((await putSecret(bad)).status, 400);
+  assert.equal(appEnvs.get('app-pump-log').STRIPE_KEY, undefined);
+  const savedSecret = await putSecret({ name: 'STRIPE_KEY', value: 'sk_live_secret1' });
+  const savedHtml = await savedSecret.text();
+  assert.equal(savedSecret.status, 200);
+  assert.match(savedHtml, /STRIPE_KEY is saved on/);
+  assert.equal(appEnvs.get('app-pump-log').STRIPE_KEY, 'sk_live_secret1');
+  assert.doesNotMatch(savedHtml, /sk_live_secret1/);
+  assert.doesNotMatch(await fs.readFile(path.join(dataDir, 'apps.json'), 'utf8'), /sk_live_secret1/);
+  const afterSecret = await tool(T, 'list_settings', { app: 'pump-log' });
+  assert.equal(afterSecret.secrets_waiting_for_owner, undefined);
+  assert.ok(afterSecret.settings.includes('STRIPE_KEY'));
+  assert.doesNotMatch(JSON.stringify(afterSecret), /sk_live_secret1/);
+  assert.ok(await ready(T, 'pump-log'));
   const store = await tool(T, 'enable_storage', { app: 'pump-log' });
   assert.equal(store.shared_storage, 'on');
   assert.match(appEnvs.get('app-pump-log').DATABASE_URL, /^postgres:\/\/app_pump_log:/);
@@ -2033,4 +2057,20 @@ test('requests: a customer\'s AI sends one; only an admin\'s AI can list, read a
   assert.equal(rep.sent_to, 'eve@ewater.services');
   assert.equal((await tool(R, 'update_request', { id: sent.request, status: 'open' })).status, 'open');
   assert.ok((await tool(R, 'whoami')).customer_requests.open >= 1);
+});
+
+test('admins see who has signed in, on the website and through AI tools', async () => {
+  const admin = await signIn({ email: 'rob@ewater.services', hd: 'ewater.services' });
+  const r = await fetch(`${factoryUrl}/admin/users`, { headers: { cookie: admin.cookie } });
+  assert.equal(r.status, 200);
+  const html = await r.text();
+  assert.match(html, /People signed in/);
+  assert.match(html, /rob@ewater\.services/);
+  assert.match(html, /dana@ewater\.services/);
+  assert.match(html, /Test AI/);
+  assert.match(html, /Active now|Signed in/);
+  assert.match(await (await fetch(`${factoryUrl}/admin`, { headers: { cookie: admin.cookie } })).text(), /href="\/admin\/users"/);
+  const other = await signIn({ email: 'c@ewater.services', hd: 'ewater.services' });
+  assert.equal((await fetch(`${factoryUrl}/admin/users`, { headers: { cookie: other.cookie } })).status, 403);
+  assert.equal((await fetch(`${factoryUrl}/admin/users`, { redirect: 'manual' })).status !== 200, true);
 });

@@ -21,8 +21,8 @@ const MAX_READ_BYTES = 256 * 1024;
 const MAX_LOG_CHARS = 20000;
 const CALLS_PER_MINUTE = 120;
 
-const ENV_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
-const ENV_RESERVED = (k) => ['DATABASE_URL', 'PORT', 'HOST', 'HOSTNAME', 'AF_IDENTITY_SECRET'].includes(k) || /^(COOLIFY_|SOURCE_|NIXPACKS_)/.test(k);
+export const ENV_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
+export const ENV_RESERVED = (k) => ['DATABASE_URL', 'PORT', 'HOST', 'HOSTNAME', 'AF_IDENTITY_SECRET'].includes(k) || /^(COOLIFY_|SOURCE_|NIXPACKS_)/.test(k);
 
 class ToolError extends Error {}
 const fail = (message) => { throw new ToolError(message); };
@@ -150,6 +150,11 @@ const TOOLS = [
     inputSchema: obj({ id: str('The request number, e.g. "R-0012".'), status: { type: 'string', enum: ['open', 'answered', 'closed'], description: 'The new status.' } }, ['id', 'status']),
   },
   { name: 'list_settings', title: 'List settings', read: true, description: 'The names of the app\'s settings (environment variables). Values are never shown.', inputSchema: obj({ app: APP }, ['app']) },
+  {
+    name: 'request_secret', title: 'Ask the owner for a secret',
+    description: 'The app needs a secret (an API key, token or password). This puts a request on the app\'s card in App Factory. The owner types the value into a password box there; it goes straight to the app\'s settings and is never shown to you or in this chat. Never ask the person to paste a secret to you, and never put one in a file. Tell the person to open the app\'s card and what to enter, then use list_settings to see when it is set.',
+    inputSchema: obj({ app: APP, name: str('Upper-case letters, digits and underscores, e.g. "ANTHROPIC_API_KEY".'), reason: str('One sentence the person will read: what it is for and where to get it.') }, ['app', 'name', 'reason']),
+  },
   {
     name: 'set_setting', title: 'Change a setting', description: 'Set one of the app\'s settings (an environment variable), then restart the app so it takes effect. For an API key or password, ask the person for it; never invent one, and never write it into a file.',
     inputSchema: obj({ app: APP, name: str('Upper-case letters, digits and underscores, e.g. "MAPS_API_KEY".'), value: str('The value.') }, ['app', 'name', 'value']),
@@ -905,7 +910,17 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
     async list_settings(user, { app: slug }) {
       const app = await find(user, slug, 'edit');
       needsCoolify(app);
-      return { app: app.slug, settings: await coolify.listEnvNames(app.coolifyUuid), note: 'Values are not shown.' };
+      const settings = await coolify.listEnvNames(app.coolifyUuid);
+      const waiting = (app.secretRequests || []).filter((r) => !settings.includes(r.name)).map((r) => r.name);
+      return { app: app.slug, settings, ...(waiting.length ? { secrets_waiting_for_owner: waiting } : {}), note: 'Values are not shown.' };
+    },
+
+    async request_secret(user, { app: slug, name, reason }) {
+      const app = await find(user, slug, 'edit');
+      needsCoolify(app);
+      const r = await ops.requestSecret(app, user, name, reason);
+      if (r.error) fail(r.error);
+      return { app: app.slug, secret: r.name, requested: true, next: `Tell the person to open ${app.name}'s card in App Factory, open "Secrets", and enter ${r.name} in the password box. The value never comes to you. Call list_settings to see when it is set, then deploy if the app needs a restart.` };
     },
 
     async set_setting(user, { app: slug, name, value }) {

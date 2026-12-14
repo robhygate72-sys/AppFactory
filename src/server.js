@@ -6,12 +6,13 @@ import { fileURLToPath } from 'node:url';
 import { loadConfig, missingSettings, emailAllowed, emailInvited } from './config.js';
 import { createBilling } from './billing.js';
 import { sign, unsign, parseCookies, cookie, csrfToken, randomId } from './session.js';
+import { createActivity } from './activity.js';
 import { createGoogleAuth } from './auth.js';
 import { createGitHub } from './github.js';
 import { createCoolify } from './coolify.js';
 import { createRegistry } from './registry.js';
 import { createProvisioner, toSlug, validateSlug, isActive } from './provision.js';
-import { helpPage, loginPage, homePage, adminPage, errorPage, connectPage, guidancePage, setBrand, plansPage, landingPage, limitsPage, legalPage, acceptPage } from './views.js';
+import { helpPage, loginPage, homePage, adminPage, usersPage, errorPage, connectPage, guidancePage, setBrand, plansPage, landingPage, limitsPage, legalPage, acceptPage } from './views.js';
 import { createLimits, FIELDS } from './limits.js';
 import { createTickets, KINDS as REQUEST_KINDS, STATUSES as REQUEST_STATUSES } from './tickets.js';
 import { createBuildQueue } from './queue.js';
@@ -23,7 +24,7 @@ import { createGithubOAuth } from './github-oauth.js';
 import { createReview } from './review.js';
 import { createDatabases } from './databases.js';
 import { createOAuth } from './oauth.js';
-import { createConnector } from './mcp.js';
+import { createConnector, ENV_NAME, ENV_RESERVED } from './mcp.js';
 import { createGuidance } from './guidance.js';
 import { createAppFetch } from './appfetch.js';
 import { createMailer } from './mailer.js';
@@ -69,6 +70,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   const github = deps.github || createGitHub(cfg);
   const coolify = deps.coolify || createCoolify(cfg);
   const registry = deps.registry || createRegistry(cfg.dataDir);
+  const activity = deps.activity || createActivity(cfg.dataDir, { log: deps.log || console });
   // Paid plans: members on a live plan pass every sign-in check (website, gate, connector),
   // and with plans on anyone Google has verified may sign in to choose one.
   const billing = deps.billing || createBilling({ cfg, registry, log: deps.log || console, ...(deps.stripeFetch ? { fetchImpl: deps.stripeFetch } : {}) });
@@ -317,6 +319,33 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       provisioner.run(app, { rebuild: true }); // rebuilds, then re-checks before marking it live
       return {};
     },
+    // A secret asked for from the app's card. The owner enters the value there; it goes
+    // straight to Coolify and is never kept in the registry or the log.
+    async requestSecret(app, user, name, reason) {
+      const key = String(name || '').trim();
+      if (!ENV_NAME.test(key)) return { error: 'A secret\'s name is upper-case letters, digits and underscores, starting with a letter.' };
+      if (ENV_RESERVED(key)) return { error: `${key} is set by App Factory and can't be changed here.` };
+      const list = (app.secretRequests || []).filter((r) => r.name !== key);
+      list.push({ name: key, reason: String(reason || '').slice(0, 300), by: user.email, at: new Date().toISOString() });
+      app.secretRequests = list.slice(-20);
+      await registry.put(app);
+      return { name: key };
+    },
+    async setSecret(app, user, name, value) {
+      if (!app.coolifyUuid) return { error: `${app.name} has to finish setting up first.` };
+      const key = String(name || '').trim();
+      if (!ENV_NAME.test(key)) return { error: 'A secret\'s name is upper-case letters, digits and underscores, starting with a letter, e.g. STRIPE_API_KEY.' };
+      if (ENV_RESERVED(key)) return { error: `${key} is set by App Factory and can't be changed here.` };
+      if (typeof value !== 'string' || !value || value.length > 8000 || /[\x00\r\n]/.test(value)) return { error: 'The value must be one line of text, up to 8,000 characters.' };
+      await coolify.setEnv(app.coolifyUuid, key, value);
+      if ((app.secretRequests || []).some((r) => r.name === key)) {
+        app.secretRequests = app.secretRequests.filter((r) => r.name !== key);
+        await registry.put(app);
+      }
+      (deps.log || console).info?.(`[secrets] ${user.email} set ${key} on ${app.slug}`);
+      const r = ops.redeploy(app);
+      return { key, restarting: !r.error };
+    },
     limits,
     wake: (app) => { service.wake(app).catch(() => {}); },
     async setAccess(app, user, mode, emailsText) {
@@ -482,6 +511,43 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       return null;
     }
     return app;
+  }
+
+  // One row per person who has signed in to the website or connected an AI tool.
+  async function peopleReport() {
+    const [users, act, conns, apps] = await Promise.all([registry.allUsers(), activity.all(), oauth.allConnections(), registry.all()]);
+    const emails = new Set([...Object.keys(users), ...Object.keys(act), ...Object.keys(conns)].map((e) => e.toLowerCase()));
+    const ms = (iso) => Date.parse(iso || '') || 0;
+    const t = Date.now();
+    const out = [];
+    for (const email of emails) {
+      const profile = users[email] || {};
+      const a = act[email] || { dashboard: {}, claude: {} };
+      const d = a.dashboard || {};
+      const c = a.claude || {};
+      const isAdmin = cfg.adminEmails.includes(email);
+      const l = limits.forEmail(email);
+      const mine = apps.filter((x) => x.createdBy === email);
+      const live = ms(d.lastLoginAt) && t - ms(d.lastLoginAt) < SESSION_HOURS * 3600000 && !(ms(d.signedOutAt) >= ms(d.lastLoginAt));
+      const connections = conns[email] || [];
+      out.push({
+        email,
+        name: a.name || profile.name || '',
+        role: isAdmin ? 'Admin' : emailAllowed(cfg, email) ? 'Member' : 'Guest (no access yet)',
+        invited: emailInvited(cfg, email),
+        plan: isAdmin ? 'Admin (no limits)' : l.kind === 'plan' ? l.plan : l.kind === 'invited' ? 'Invited' : 'No plan',
+        subscription: profile.subscription?.status || null,
+        trialEnd: profile.subscription?.trialEnd || null,
+        terms: hasAccepted(profile) ? profile.terms?.at || true : null,
+        github: profile.githubUser ? { user: profile.githubUser, verified: !!profile.verified } : null,
+        apps: mine.map((x) => ({ slug: x.slug, status: x.status, suspended: !!x.suspended })),
+        editorOf: apps.filter((x) => x.createdBy !== email && (x.editors || []).some((e) => e.email === email)).map((x) => x.slug),
+        dashboard: { signedIn: !!live, lastLoginAt: d.lastLoginAt || null, lastSeenAt: d.lastSeenAt || null, signedOutAt: d.signedOutAt || null, logins: d.logins || 0, activeNow: !!ms(d.lastSeenAt) && t - ms(d.lastSeenAt) < 15 * 60000 },
+        claude: { connections, lastSeenAt: c.lastSeenAt || null, client: c.client || null, activeNow: !!ms(c.lastSeenAt) && t - ms(c.lastSeenAt) < 15 * 60000 },
+      });
+    }
+    const last = (p) => Math.max(ms(p.dashboard.lastSeenAt), ms(p.claude.lastSeenAt), ms(p.dashboard.lastLoginAt));
+    return out.sort((x, y) => last(y) - last(x) || x.email.localeCompare(y.email));
   }
 
   async function adminChecks() {
@@ -676,6 +742,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       try {
         const profile = await google.exchange(url.searchParams.get('code'), pending.nonce);
         const session = sign(secret, { ...profile, sid: randomId() }, SESSION_HOURS * 3600);
+        await activity.login(profile.email, profile.name).catch(() => {});
         return redirect(res, safePath(pending.next || '/'), { 'set-cookie': [clear, cookie(SESSION_COOKIE, session, { maxAge: SESSION_HOURS * 3600, secure })] });
       } catch (e) {
         return send(res, e.forbidden ? 403 : 400, loginPage({ cfg, error: e.message }), { 'set-cookie': clear });
@@ -713,6 +780,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
           'www-authenticate': `Bearer realm="App Factory", resource_metadata="${cfg.publicUrl}/.well-known/oauth-protected-resource/mcp"${bearer ? ', error="invalid_token"' : ''}`,
         });
       }
+      activity.claudeSeen(who.email, who.client, who.name).catch(() => {});
       return connector.handle(req, res, { ...who, isAdmin: cfg.adminEmails.includes(who.email) });
     }
 
@@ -735,6 +803,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
         if (req.method === 'POST') {
           const f = await readForm(req);
           if (f.csrf !== user.csrf) return redirect(res, '/');
+          if (p === '/auth/logout') activity.signOut(user.email).catch(() => {});
           if (p === '/auth/logout') return redirect(res, '/', { 'set-cookie': cookie(SESSION_COOKIE, '', { maxAge: 0, secure }) });
           if (p !== '/terms/accept') return redirect(res, '/');
           const next = safePath(String(f.next || '/'));
@@ -775,10 +844,12 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     }
 
     // A guest (signed in, but not invited and on no plan) can only choose a plan or sign out.
+    activity.seen(user.email, user.name).catch(() => {});
     if (user.guest) {
       if (req.method === 'POST' && p === '/auth/logout') {
         const f = await readForm(req);
         if (f.csrf !== user.csrf) return redirect(res, '/');
+        activity.signOut(user.email).catch(() => {});
         return redirect(res, '/', { 'set-cookie': cookie(SESSION_COOKIE, '', { maxAge: 0, secure }) });
       }
       if (req.method === 'GET' && p === '/') {
@@ -804,6 +875,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     }
 
     if (p === '/auth/logout' && req.method === 'POST') {
+      activity.signOut(user.email).catch(() => {});
       return redirect(res, '/', { 'set-cookie': cookie(SESSION_COOKIE, '', { maxAge: 0, secure }) });
     }
     // Stripe's own page to change plan, update a card or cancel.
@@ -965,6 +1037,20 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       return redirect(res, `/#app-${app.slug}`);
     }
 
+    // A secret (API key, token, password) typed into the app's card: straight to the app's settings.
+    const sc = p.match(/^\/apps\/([a-z0-9-]+)\/secrets$/);
+    if (sc && req.method === 'POST') {
+      const app = await ownedApp(res, user, sc[1], 'manage');
+      if (!app) return;
+      try {
+        const r = await ops.setSecret(app, user, form.name, form.value);
+        if (r.error) return renderHome(res, user, { error: `${app.name}: ${r.error}`, status: 400 });
+        return renderHome(res, user, { notice: `${r.key} is saved on ${app.name}. ${r.restarting ? 'The app is restarting with it.' : 'A build is running, so use Redeploy when it has finished to apply it.'}` });
+      } catch (e) {
+        return sendError(res, user, 'That didn\'t work', e.message, 502);
+      }
+    }
+
     const em = p.match(/^\/apps\/([a-z0-9-]+)\/editors\/(add|remove)$/);
     if (em && req.method === 'POST') {
       const app = await ownedApp(res, user, em[1], 'manage');
@@ -1064,6 +1150,12 @@ export function createApp(cfg = loadConfig(), deps = {}) {
         return redirect(res, '/admin/limits?checked=1');
       }
       return sendError(res, user, 'Not found', 'There is nothing here.', 404);
+    }
+
+    // Everyone who has signed in (website or AI tool), and where each of them stands.
+    if (p === '/admin/users' && req.method === 'GET') {
+      if (!user.isAdmin) return sendError(res, user, 'Not allowed', 'Admins only.', 403);
+      return send(res, 200, usersPage({ user, cfg, people: await peopleReport(), billingOn: billing.enabled() }));
     }
 
     if (p === '/admin' && req.method === 'GET') {

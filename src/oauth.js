@@ -242,6 +242,18 @@ export function createOAuth({ cfg, dataDir = cfg.dataDir, now = () => Date.now()
       .map((g) => ({ client: data.clients[g.clientId]?.client_name || 'An AI tool', since: g.authAt }));
   }
 
+  // Every live connection, for the admin's list of people: email -> [{ client, since }].
+  async function allConnections() {
+    const data = await load();
+    const out = {};
+    for (const g of Object.values(data.grants)) {
+      const revoked = Date.parse(data.revokedBefore[g.email] || 0) || 0;
+      if (Date.parse(g.authAt) <= revoked || now() - Date.parse(g.authAt) > GRANT_DAYS * 86400000) continue;
+      (out[g.email] ??= []).push({ client: data.clients[g.clientId]?.client_name || 'An AI tool', since: g.authAt });
+    }
+    return out;
+  }
+
   // End every connection a person has, including tokens already handed out.
   async function disconnect(email) {
     const data = await load();
@@ -250,5 +262,5 @@ export function createOAuth({ cfg, dataDir = cfg.dataDir, now = () => Date.now()
     await save();
   }
 
-  return { get resource() { return where().resource; }, metadata, resourceMetadata, register, checkAuthorize, approve, deny, token, verify, connections, disconnect };
+  return { get resource() { return where().resource; }, metadata, resourceMetadata, register, checkAuthorize, approve, deny, token, verify, connections, allConnections, disconnect };
 }

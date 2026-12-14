@@ -405,6 +405,22 @@ ${publicRadio}
 <p class="meta" style="margin:6px 0 0">Applies straight away.${cfg.inviteAnyone ? ' People you add are emailed the link.' : ''} Editors can open the app only if they're included here.</p></form></details>`;
 }
 
+// Secrets: API keys, tokens and passwords. The value is typed here, goes straight to the
+// app's settings, and is never shown again (not here, not to an AI).
+function secretsSection(app, { user }) {
+  const csrf = `<input type="hidden" name="csrf" value="${esc(user.csrf)}">`;
+  const asked = app.secretRequests || [];
+  const field = 'type="password" name="value" required autocomplete="new-password" autocapitalize="off" spellcheck="false" aria-label="Secret value" placeholder="Paste the value" style="flex:1;min-width:160px"';
+  const requests = asked.map((r) => `<div class="editor"><div><b>${esc(r.name)}</b> <span class="pill warn">Waiting for you</span><br><span class="meta">${esc(r.reason || '')}${r.by ? ` · asked by ${esc(r.by)}` : ''}</span></div>
+<form method="post" action="/apps/${esc(app.slug)}/secrets" class="copy" style="margin:6px 0 0">${csrf}<input type="hidden" name="name" value="${esc(r.name)}"><input ${field}><button class="small">Save</button></form></div>`).join('');
+  return `<details${asked.length ? ' open' : ''}>${sum('Secrets', asked.length ? `${asked.length} waiting` : '')}
+<p class="meta" style="margin-top:10px;margin-bottom:8px">API keys, tokens and passwords for this app. The value goes straight to the app's settings and the app restarts with it. It can't be read back here, and your AI never sees it.</p>
+${requests}
+<form method="post" action="/apps/${esc(app.slug)}/secrets" class="copy" style="margin-top:8px">${csrf}
+<input name="name" required pattern="[A-Z][A-Z0-9_]{0,63}" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Secret name" placeholder="NAME_OF_SECRET" style="flex:1;min-width:140px">
+<input ${field}><button>Save secret</button></form></details>`;
+}
+
 // Removing an app: the admin has to type its name, so the wrong one can't go by a slip.
 function removeSection(app, { user }) {
   return `<details class="danger-row">${sum('Remove app', '')}
@@ -551,6 +567,7 @@ function appCard(app, { user, cfg, live, perms, review, profile, storageReady, c
     app.coolifyUuid && canManage ? accessSection(app, { user, cfg, canManage }) : '',
     app.steps.repo && canManage ? editorsSection(app, { user, cfg }) : '',
     set ? reviewSection(app, { user, cfg, canManage: canPublish, review, profile }) : '',
+    set && canManage ? secretsSection(app, { user }) : '',
     set ? storageSection(app, { user, canManage, storageReady }) : '',
     set && (!lim || lim.openPaths) ? openSection(app, { user, canManage }) : '',
     set && canManage && PUBLIC_APPS ? domainSection(app, { user, lim, domainInfo }) : '',
@@ -811,6 +828,45 @@ function domainsRow(d) {
   return head + apps;
 }
 
+// Everyone who has signed in to the website or connected an AI tool, with where each stands.
+export function usersPage({ user, cfg, people, billingOn }) {
+  const ago = (iso) => {
+    const m = Math.round((Date.now() - Date.parse(iso)) / 60000);
+    return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
+  };
+  const at = (iso) => (iso ? `${esc(String(iso).slice(0, 16).replace('T', ' '))} UTC <span class="meta">(${esc(ago(iso))})</span>` : '<span class="meta">never recorded</span>');
+  const online = people.filter((p) => p.dashboard.signedIn || p.claude.connections.length).length;
+  const card = (p) => {
+    const d = p.dashboard;
+    const c = p.claude;
+    const web = d.signedIn
+      ? `<span class="pill ok">${d.activeNow ? 'Active now' : 'Signed in'}</span>`
+      : d.lastLoginAt ? '<span class="pill">Signed out</span>' : '<span class="pill">No sign-in recorded</span>';
+    const ai = c.connections.length
+      ? `<span class="pill ok">${c.activeNow ? 'Active now' : 'Connected'}</span>`
+      : '<span class="pill">Not connected</span>';
+    return `<div class="card"><h3 style="margin:0 0 2px">${esc(p.name || p.email)} ${p.role === 'Admin' ? '<span class="pill">Admin</span>' : p.role.startsWith('Guest') ? '<span class="pill warn">Guest</span>' : ''}</h3>
+<div class="meta" style="margin-bottom:8px">${esc(p.email)}</div>
+<table>
+<tr><th>Website</th><td>${web}<div class="meta">Last signed in: ${at(d.lastLoginAt)}<br>Last seen: ${at(d.lastSeenAt)}<br>${esc(d.logins)} sign-in${d.logins === 1 ? '' : 's'} recorded${d.signedOutAt ? `<br>Signed out: ${at(d.signedOutAt)}` : ''}</div></td></tr>
+<tr><th>Claude / AI tools</th><td>${ai}${c.connections.length ? `<div class="meta">${c.connections.map((x) => `${esc(x.client)}, connected ${at(x.since)}`).join('<br>')}<br>Last used: ${at(c.lastSeenAt)}${c.client ? ` (${esc(c.client)})` : ''}</div>` : c.lastSeenAt ? `<div class="meta">Last used: ${at(c.lastSeenAt)}${c.client ? ` (${esc(c.client)})` : ''}</div>` : ''}</td></tr>
+<tr><th>Access</th><td>${esc(p.role)}${p.invited ? ' <span class="meta">(invited)</span>' : ''}</td></tr>
+<tr><th>Plan</th><td>${esc(p.plan)}${billingOn && p.subscription ? ` <span class="pill ${p.subscription === 'active' || p.subscription === 'trialing' ? 'ok' : 'warn'}">${esc(p.subscription)}</span>` : ''}${p.trialEnd ? ` <span class="meta">trial ends ${esc(String(p.trialEnd).slice(0, 10))}</span>` : ''}</td></tr>
+<tr><th>Terms</th><td>${p.terms ? `<span class="pill ok">Accepted</span>${p.terms === true ? '' : ` <span class="meta">${esc(String(p.terms).slice(0, 10))}</span>`}` : '<span class="pill warn">Not accepted</span>'}</td></tr>
+<tr><th>GitHub</th><td>${p.github ? `${esc(p.github.user)} ${p.github.verified ? '<span class="pill ok">verified</span>' : '<span class="pill warn">not verified</span>'}` : '<span class="meta">not linked</span>'}</td></tr>
+<tr><th>Apps</th><td>${p.apps.length ? p.apps.map((a) => `<a href="/#app-${esc(a.slug)}">${esc(a.slug)}</a> <span class="meta">${esc(a.suspended ? 'paused' : a.status)}</span>`).join(' · ') : '<span class="meta">owns none</span>'}${p.editorOf.length ? `<div class="meta">Editor on: ${p.editorOf.map(esc).join(', ')}</div>` : ''}</td></tr>
+</table></div>`;
+  };
+  return layout({
+    title: 'People signed in',
+    user,
+    body: `<h1>People signed in</h1>
+<p class="lead">Everyone who has signed in to the website (the dashboard) or connected an AI tool such as Claude. ${esc(online)} of ${esc(people.length)} signed in or connected right now. <a href="/admin">Back to Admin</a></p>
+<p class="meta">The website only started recording sign-ins when this page was added, so people who haven't signed in since then show "no sign-in recorded". "Signed in" means a session within the last ${esc(12)} hours that was not signed out; "Active now" means seen in the last 15 minutes. AI connections last until they are disconnected or 30 days pass.</p>
+${people.length ? people.map(card).join('') : '<p class="meta">Nobody yet.</p>'}`,
+  });
+}
+
 export function adminPage({ user, cfg, missing, checks }) {
   const row = (k, v) => `<tr><th>${esc(k)}</th><td>${v}</td></tr>`;
   const list = (items, configured) =>
@@ -821,7 +877,7 @@ export function adminPage({ user, cfg, missing, checks }) {
     title: 'Admin',
     user,
     body: `<h1>Setup check</h1><p class="lead">What App Factory can see. Copy UUIDs into its settings in Coolify if more than one is listed.</p>
-<p><a class="btn ghost" href="/admin/guidance">Guardrails and templates</a> <a class="btn ghost" href="/admin/limits">Plans, limits and capacity</a></p>
+<p><a class="btn ghost" href="/admin/users">People signed in</a> <a class="btn ghost" href="/admin/guidance">Guardrails and templates</a> <a class="btn ghost" href="/admin/limits">Plans, limits and capacity</a></p>
 ${missing.length ? `<div class="err">Missing settings: ${missing.map(esc).join(', ')}</div>` : '<div class="note">All required settings are present.</div>'}
 <div class="card"><table>
 ${row('Coolify', checks.coolifyVersion ? `connected, version ${esc(checks.coolifyVersion)}` : `<span class="err">${esc(checks.coolifyError || 'not checked')}</span>`)}
