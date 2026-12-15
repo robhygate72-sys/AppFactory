@@ -868,9 +868,9 @@ export function usersPage({ user, cfg, people, billingOn }) {
     const ai = c.connections.length
       ? `<span class="pill ok">${c.activeNow ? 'Active now' : 'Connected'}</span>`
       : '<span class="pill">Not connected</span>';
-    return `<div class="card"><h3 style="margin:0 0 2px">${esc(p.name || p.email)} ${p.role === 'Admin' ? '<span class="pill">Admin</span>' : p.role.startsWith('Guest') ? '<span class="pill warn">Guest</span>' : ''}</h3>
-<div class="meta" style="margin-bottom:8px">${esc(p.email)}</div>
-<table>
+    const seen = [d.lastSeenAt, c.lastSeenAt].filter(Boolean).sort().pop();
+    return `<details class="card app"><summary><div class="t"><h3>${esc(p.name || p.email)}${p.role === 'Admin' ? ' <span class="pill">Admin</span>' : p.role.startsWith('Guest') ? ' <span class="pill warn">Guest</span>' : ''}</h3><span class="meta">${esc(p.email)}${seen ? ` · seen ${esc(ago(seen))}` : ''}</span></div><span class="meta">Website</span> ${web} <span class="meta">AI</span> ${ai}</summary>
+<div class="app-body"><table>
 <tr><th>Website</th><td>${web}<div class="meta">Last signed in: ${at(d.lastLoginAt)}<br>Last seen: ${at(d.lastSeenAt)}<br>${esc(d.logins)} sign-in${d.logins === 1 ? '' : 's'} recorded${d.signedOutAt ? `<br>Signed out: ${at(d.signedOutAt)}` : ''}</div></td></tr>
 <tr><th>Claude / AI tools</th><td>${ai}${c.connections.length ? `<div class="meta">${c.connections.map((x) => `${esc(x.client)}, connected ${at(x.since)}`).join('<br>')}<br>Last used: ${at(c.lastSeenAt)}${c.client ? ` (${esc(c.client)})` : ''}</div>` : c.lastSeenAt ? `<div class="meta">Last used: ${at(c.lastSeenAt)}${c.client ? ` (${esc(c.client)})` : ''}</div>` : ''}</td></tr>
 <tr><th>Access</th><td>${esc(p.role)}${p.invited ? ' <span class="meta">(invited)</span>' : ''}</td></tr>
@@ -878,14 +878,14 @@ export function usersPage({ user, cfg, people, billingOn }) {
 <tr><th>Terms</th><td>${p.terms ? `<span class="pill ok">Accepted</span>${p.terms === true ? '' : ` <span class="meta">${esc(String(p.terms).slice(0, 10))}</span>`}` : '<span class="pill warn">Not accepted</span>'}</td></tr>
 <tr><th>GitHub</th><td>${p.github ? `${esc(p.github.user)} ${p.github.verified ? '<span class="pill ok">verified</span>' : '<span class="pill warn">not verified</span>'}` : '<span class="meta">not linked</span>'}</td></tr>
 <tr><th>Apps</th><td>${p.apps.length ? p.apps.map((a) => `<a href="/#app-${esc(a.slug)}">${esc(a.slug)}</a> <span class="meta">${esc(a.suspended ? 'paused' : a.status)}</span>`).join(' · ') : '<span class="meta">owns none</span>'}${p.editorOf.length ? `<div class="meta">Editor on: ${p.editorOf.map(esc).join(', ')}</div>` : ''}</td></tr>
-</table></div>`;
+</table></div></details>`;
   };
   return layout({
     title: 'People signed in',
     user,
     body: `<h1>People signed in</h1>
 <p class="lead">Everyone who has signed in to the website (the dashboard) or connected an AI tool such as Claude. ${esc(online)} of ${esc(people.length)} signed in or connected right now. <a href="/admin">Back to Admin</a></p>
-<p class="meta">The website only started recording sign-ins when this page was added, so people who haven't signed in since then show "no sign-in recorded". "Signed in" means a session within the last ${esc(12)} hours that was not signed out; "Active now" means seen in the last 15 minutes. AI connections last until they are disconnected or 30 days pass.</p>
+<p class="meta">One line each: open a person to see their full status. The website only started recording sign-ins when this page was added, so people who haven't signed in since then show "no sign-in recorded". "Signed in" means a session within the last ${esc(12)} hours that was not signed out; "Active now" means seen in the last 15 minutes. AI connections last until they are disconnected or 30 days pass.</p>
 ${people.length ? people.map(card).join('') : '<p class="meta">Nobody yet.</p>'}`,
   });
 }
