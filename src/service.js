@@ -11,9 +11,16 @@
 //    under 90% of it, writable again. The owner is emailed both times.
 //  - Code size: read from GitHub about once an hour; the connector refuses saves over it.
 //
+//  - Free plan ended: the owner's one app stays online, but it is held on its live version
+//    (review mode, locked) so nothing new can go live, whoever pushes to its repo. The owner
+//    is emailed to upgrade (FREE_NUDGE_DAYS apart, FREE_NUDGE_MAX times, unless they opt out).
+//    Upgrading lifts the hold.
+//
 // Nothing here deletes anything. If the plans can't be read, the checks stop rather than
 // guess, so a fault in Stripe or on disk can never pause paying customers' apps.
-export function createService({ cfg, registry, billing, limits, coolify, databases, github, provisioner, gate, queue, mailer, log = console, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), wakeTimeoutMs = 90 * 1000 }) {
+import { sign } from './session.js';
+
+export function createService({ cfg, registry, billing, limits, coolify, databases, github, provisioner, gate, queue, mailer, review, log = console, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), wakeTimeoutMs = 90 * 1000 }) {
   let last = { at: null, problems: [], actions: [] };
   let runs = 0;
   let busy = false;
@@ -52,6 +59,40 @@ export function createService({ cfg, registry, billing, limits, coolify, databas
       }
     } finally {
       waking.delete(app.slug);
+    }
+  }
+
+  // Emails to people whose free plan has ended: first when it ends, then every
+  // FREE_NUDGE_DAYS days, FREE_NUDGE_MAX times in all, until they upgrade or switch them off.
+  async function upgradeReminders(did) {
+    if (!cfg.freeNudgeMax || !mailer?.enabled?.()) return;
+    const apps = await registry.all();
+    for (const f of await billing.freeAccounts()) {
+      if (f.nudgesOff || (f.nudges || 0) >= cfg.freeNudgeMax) continue;
+      const ends = Date.parse(f.endsAt);
+      if (!ends || now() < ends) continue;
+      if (f.lastNudgeAt && now() - Date.parse(f.lastNudgeAt) < cfg.freeNudgeDays * 86400000 - 60000) continue;
+      const mine = apps.filter((a) => a.createdBy === f.email);
+      const first = !f.nudges;
+      const days = Math.max(0, Math.floor((now() - ends) / 86400000));
+      const off = `${cfg.publicUrl}/unsubscribe?t=${encodeURIComponent(sign(cfg.sessionSecret, { u: f.email, k: 'free' }, 400 * 86400))}`;
+      const what = mine.length
+        ? `${mine.map((a) => `${a.name} (${a.url})`).join(' and ')} ${mine.length === 1 ? 'is' : 'are'} still online and will stay that way. But changes are switched off: you can't edit ${mine.length === 1 ? 'it' : 'them'}, change settings or make another app until you upgrade.`
+        : `You can't make or change apps until you upgrade.`;
+      const lines = [
+        first ? `Your free plan on ${cfg.orgName} has ended.` : `You're still on the free plan on ${cfg.orgName}, which ended ${days} day${days === 1 ? '' : 's'} ago.`,
+        what,
+        `Upgrade to carry on building: ${cfg.publicUrl}/plans`,
+        `Don't want these reminders? Switch them off: ${off}`,
+      ];
+      try {
+        const sent = await mailer.notify(f.email, first ? (mine.length ? `Your free plan has ended: ${mine[0].name} is still online` : 'Your free plan has ended') : 'Upgrade to change your app again', lines);
+        if (!sent) continue;
+        await billing.updateFree(f.email, { nudges: (f.nudges || 0) + 1, lastNudgeAt: new Date(now()).toISOString() });
+        did(`upgrade reminder ${(f.nudges || 0) + 1} sent to ${f.email}`);
+      } catch (e) {
+        log.error?.(`[service] upgrade reminder to ${f.email}: ${e.message}`);
+      }
     }
   }
 
@@ -98,6 +139,22 @@ export function createService({ cfg, registry, billing, limits, coolify, databas
             provisioner.run(app, { rebuild: true, resume: true });
             did(`${app.slug} started again: ${app.createdBy} has a plan`);
             continue;
+          }
+
+          // 1a. The free plan has ended: the app stays up, but nothing new can go live. It is held
+          // on the version that is live now; upgrading lifts the hold again.
+          if (review && app.steps?.repo) {
+            if (l.readOnly && !app.review?.enabled && app.status === 'ready' && !provisioner.isRunning(app.slug)) {
+              await review.enable(app, { email: 'the free plan' });
+              app.review.lockedFor = 'free';
+              await registry.put(app);
+              did(`${app.slug} is held on its live version: ${app.createdBy}'s free plan ended`);
+            } else if (!l.readOnly && app.review?.lockedFor === 'free') {
+              await review.disable(app);
+              app.review.lockedFor = null;
+              await registry.put(app);
+              did(`${app.slug}: hold lifted, ${app.createdBy} has upgraded`);
+            }
           }
 
           // 1b. The app's own domain and its open paths need a plan that includes them.
@@ -187,6 +244,7 @@ export function createService({ cfg, registry, billing, limits, coolify, databas
           problems.push(`${app.slug}: ${e.message}`);
         }
       }
+      await upgradeReminders(did).catch((e) => problems.push(`Upgrade reminders: ${e.message}`));
     } catch (e) {
       problems.push(`The checks stopped: ${e.message}`);
     } finally {

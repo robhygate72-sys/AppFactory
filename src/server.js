@@ -147,7 +147,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   const provisioner = deps.provisioner || createProvisioner({ onReady: (app) => ops.applyPendingSetup(app), cfg, github, coolify, registry, gate, guidance, limits, queue, log: deps.log || console, ...deps.provisionerOptions });
   review = createReview({ cfg, github, coolify, registry, provisioner, log: deps.log || console });
   const databases = deps.databases || createDatabases({ cfg, coolify, ...(deps.databaseConnect ? { connect: deps.databaseConnect } : {}) });
-  service = createService({ cfg, registry, billing, limits, coolify, databases, github, provisioner, gate, queue, mailer, log: deps.log || console });
+  service = createService({ cfg, registry, billing, limits, coolify, databases, github, provisioner, gate, queue, mailer, review, log: deps.log || console });
   const oauth = deps.oauth || createOAuth({ cfg });
   // Own domain names, bought through Cloudflare and paid for yearly on top of the plan.
   const domains = deps.domains || createDomains({ cfg, registry, billing, gate, limits, log: deps.log || console, ...(deps.cloudflareFetch ? { fetchImpl: deps.cloudflareFetch } : {}), ...deps.domainOptions });
@@ -170,6 +170,9 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   // people, the plan's limit for paying members.
   // (The plan's own number comes from src/limits.js: built in for Starter and Pro,
   // changeable on /admin/limits.)
+  // The free plan has ended: they can look and upgrade, but nothing can be changed.
+  const isReadOnly = (email) => !cfg.adminEmails.includes(String(email || '').toLowerCase()) && !!limits.forEmail(email).readOnly;
+  const READ_ONLY_MSG = 'Your free plan has ended, so changes are switched off. Your app stays online. Upgrade to change it again.';
   const maxApps = (user) => (user.isAdmin ? null : limits.forEmail(user.email).apps);
   // Plans as the pages show them: the price from Stripe, the allowances from the limits.
   const shownPlans = async () => (await billing.publicPlans()).map((p) => ({ ...p, limits: limits.ofPlan(p.id), maxApps: limits.ofPlan(p.id).apps ?? p.maxApps }));
@@ -239,7 +242,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     const live = await liveStatuses(apps.filter((a) => a.status === 'ready'));
     const profile = (await registry.getUser(user.email)) || {};
     const waiting = profile.githubUser ? [] : await editors.waitingFor(user);
-    const perms = { canEdit: (a) => editors.canEdit(a, user), canManage: (a) => editors.canManage(a, user) };
+    const perms = isReadOnly(user.email) ? { canEdit: () => false, canManage: () => false } : { canEdit: (a) => editors.canEdit(a, user), canManage: (a) => editors.canManage(a, user) };
     // Changes waiting for review, for apps this person can work on.
     const reviews = {};
     await Promise.all(
@@ -253,13 +256,15 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     );
     const connectorInfo = { url: oauth.resource, connections: await oauth.connections(user.email) };
     const own = billing.enabled() && !emailInvited(cfg, user.email) ? billing.planOf(user.email) : null;
-    const plan = !user.isAdmin && !emailInvited(cfg, user.email) && (own || profile.subscription?.status) ? { ...(own || {}), status: profile.subscription?.status || null, max: maxApps(user), trialEnd: own?.id === 'trial' ? profile.subscription?.trialEnd || null : null } : null;
+    const free = own?.id === 'trial' ? billing.freeStatus(user.email) : null;
+    const plan = !user.isAdmin && !emailInvited(cfg, user.email) && (own || profile.subscription?.status) ? { ...(own || {}), status: profile.subscription?.status || null, max: maxApps(user), trialEnd: own?.id === 'trial' ? profile.subscription?.trialEnd || null : null, free } : null;
+    const readOnly = isReadOnly(user.email);
     // Added to someone's app but no plan: show what a plan gives instead of "Create app".
     const upsell = maxApps(user) === 0 ? { plans: billing.enabled() ? await shownPlans().catch(() => []) : [], site: cfg.marketingHost ? `https://${cfg.marketingHost}` : '' } : null;
     await limits.ready;
     const allowance = onPlan(user.email) ? { ...limits.forEmail(user.email), buildsToday: limits.buildsToday(user.email) } : null;
     const domainInfo = domains.enabled() ? { mayBuy: (a) => domains.mayBuy(a, user), current: (a) => domains.current(a), search: domainSearch } : null;
-    send(res, status, homePage({ myTickets: tickets.list({ status: 'all', email: user.email, limit: 10 }), domainInfo, isOver: (a) => billing.enabled() && limits.overRequests(a), refCode: cfg.publicApps ? refCodeOf(user.email) : '', limitsOf: (a) => limits.forApp(a), allowance, upsell, user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo, plan }));
+    send(res, status, homePage({ myTickets: tickets.list({ status: 'all', email: user.email, limit: 10 }), domainInfo, isOver: (a) => billing.enabled() && limits.overRequests(a), refCode: cfg.publicApps ? refCodeOf(user.email) : '', limitsOf: (a) => limits.forApp(a), allowance, upsell, user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo, plan, readOnly }));
   }
 
   // The actions behind the website's buttons, shared with the connector (src/mcp.js).
@@ -512,6 +517,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     const description = String(form.description || '').trim().slice(0, 2000);
     const fail = (error) => ({ error });
 
+    if (isReadOnly(user.email)) return fail(READ_ONLY_MSG);
     // Checked first, so someone without a plan hears that before anything else.
     const all = await registry.all();
     const limit = maxApps(user);
@@ -588,7 +594,8 @@ export function createApp(cfg = loadConfig(), deps = {}) {
         name: a.name || profile.name || '',
         role: isAdmin ? 'Admin' : emailAllowed(cfg, email) ? 'Member' : 'Guest (no access yet)',
         invited: emailInvited(cfg, email),
-        plan: isAdmin ? 'Admin (no limits)' : l.kind === 'plan' ? l.plan : l.kind === 'invited' ? 'Invited' : 'No plan',
+        plan: isAdmin ? 'Admin (no limits)' : l.kind === 'plan' ? (l.plan === 'trial' ? (l.readOnly ? 'Free (ended, read-only)' : 'Free') : l.plan) : l.kind === 'invited' ? 'Invited' : 'No plan',
+        freeEnds: billing.freeStatus(email)?.endsAt || null,
         subscription: profile.subscription?.status || null,
         trialEnd: profile.subscription?.trialEnd || null,
         terms: hasAccepted(profile) ? profile.terms?.at || true : null,
@@ -834,7 +841,15 @@ export function createApp(cfg = loadConfig(), deps = {}) {
         });
       }
       activity.claudeSeen(who.email, who.client, who.name).catch(() => {});
-      return connector.handle(req, res, { ...who, isAdmin: cfg.adminEmails.includes(who.email) });
+      return connector.handle(req, res, { ...who, isAdmin: cfg.adminEmails.includes(who.email), readOnly: isReadOnly(who.email) });
+    }
+
+    // The link in a reminder email: stops the upgrade reminders. Signed, so it can only be this person's own.
+    if (p === '/unsubscribe' && req.method === 'GET') {
+      const t = unsign(secret, url.searchParams.get('t') || '');
+      if (t?.k !== 'free' || !t.u) return sendError(res, null, 'That link didn\'t work', 'It may be out of date. Reply to the email and we\'ll stop the reminders.', 400);
+      await billing.updateFree(t.u, { nudgesOff: true }).catch(() => {});
+      return sendError(res, null, 'Reminders switched off', 'You won\'t get any more upgrade reminders. Your app stays online and you can upgrade whenever you like.', 200);
     }
 
     const user = currentUser(req);
@@ -874,8 +889,10 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     if (billing.enabled() && req.method === 'GET' && p === '/billing/start') {
       try {
         const planId = String(url.searchParams.get('plan') || '').toLowerCase();
+        // The free plan needs no card: it starts from a button on the plans page (a form), so a link on another site can't start someone's clock.
+        if (planId === 'trial') return send(res, 200, plansPage({ user, cfg, plans: await shownPlans().catch(() => []), chosen: 'trial', trial: await trialShown(user.email) }));
         // Don't take money for apps the server has no room to run.
-        const full = (billing.plans().some((x) => x.id === planId) || (planId === 'trial' && billing.trialOffered())) && !billing.isMember(user.email) ? await limits.roomRefusal(limits.ofPlan(planId).memoryMb) : null;
+        const full = billing.plans().some((x) => x.id === planId) && !billing.isMember(user.email) ? await limits.roomRefusal(limits.ofPlan(planId).memoryMb) : null;
         if (full) {
           (deps.log || console).error?.(`[capacity] ${user.email} could not start the ${planId} plan: ${full}`);
           return send(res, 503, plansPage({ user, cfg, plans: await shownPlans().catch(() => []), error: 'We\'re full right now, so new plans are paused for a short while. You haven\'t been charged. Please try again soon.' }));
@@ -890,7 +907,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       try {
         const sub = await billing.confirm(user, url.searchParams.get('session_id'));
         if (!sub) return redirect(res, '/');
-        return redirect(res, sub.status === 'trialing' ? '/?welcome=trial' : '/?welcome=1');
+        return redirect(res, '/?welcome=1');
       } catch (e) {
         return send(res, 502, plansPage({ user, cfg, plans: [], error: `${e.message}. If you were charged, your plan appears here within a minute.` }));
       }
@@ -898,6 +915,22 @@ export function createApp(cfg = loadConfig(), deps = {}) {
 
     // A guest (signed in, but not invited and on no plan) can only choose a plan or sign out.
     activity.seen(user.email, user.name).catch(() => {});
+    // Start the free plan (no card). Only someone with no plan can, so it is checked here, before anything else.
+    if (req.method === 'POST' && p === '/billing/free' && billing.enabled()) {
+      const f = await readForm(req);
+      if (f.csrf !== user.csrf) return sendError(res, user, 'Expired form', 'That page was out of date. Go back, refresh and try again.', 403);
+      try {
+        const full = !billing.isMember(user.email) ? await limits.roomRefusal(limits.ofPlan('trial').memoryMb) : null;
+        if (full) {
+          (deps.log || console).error?.(`[capacity] ${user.email} could not start the free plan: ${full}`);
+          return send(res, 503, plansPage({ user, cfg, plans: await shownPlans().catch(() => []), error: 'We\'re full right now, so new plans are paused for a short while. Please try again soon.', trial: await trialShown(user.email) }));
+        }
+        await billing.startFree(user.email);
+        return redirect(res, '/?welcome=free');
+      } catch (e) {
+        return send(res, e.status || 502, plansPage({ user, cfg, plans: await shownPlans().catch(() => []), error: e.message, trial: await trialShown(user.email) }));
+      }
+    }
     if (user.guest) {
       if (req.method === 'POST' && p === '/auth/logout') {
         const f = await readForm(req);
@@ -909,6 +942,11 @@ export function createApp(cfg = loadConfig(), deps = {}) {
         return send(res, 200, plansPage({ user, cfg, plans: await shownPlans().catch(() => []), chosen: url.searchParams.get('plan'), trial: await trialShown(user.email) }));
       }
       return redirect(res, '/');
+    }
+
+    // Plans, for someone already signed in (the free plan's "Upgrade" goes here).
+    if (billing.enabled() && req.method === 'GET' && p === '/plans') {
+      return send(res, 200, plansPage({ user, cfg, plans: await shownPlans().catch(() => []), upgrade: true, trial: null }));
     }
 
     // Signed in to App Factory: send them on to the app they were trying to open.
@@ -925,6 +963,10 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       // A guardrail is a whole document, so those forms may be bigger.
       form = await readForm(req, p === '/admin/guardrails/save' ? 400 * 1024 : undefined);
       if (form.csrf !== user.csrf) return sendError(res, user, 'Expired form', 'That page was out of date. Go back, refresh and try again.', 403);
+      // The free plan has ended: no editing of any kind. They can still remove their app, upgrade, get help and sign out.
+      if (isReadOnly(user.email) && /^\/apps(\/|$)/.test(p) && !/^\/apps\/[a-z0-9-]+\/delete$/.test(p)) {
+        return renderHome(res, user, { error: READ_ONLY_MSG, status: 403 });
+      }
     }
 
     if (p === '/auth/logout' && req.method === 'POST') {
@@ -942,7 +984,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     }
     if (p === '/' && req.method === 'GET') {
       if (/^R-\d{1,6}$/.test(url.searchParams.get('help') || '')) return renderHome(res, user, { notice: `Thanks, request ${url.searchParams.get('help')} is with us. Our AI reads it first, with a person behind it; the reply comes by email and under Get help → Your requests.` });
-      if (url.searchParams.get('welcome') === 'trial') return renderHome(res, user, { notice: `Your free month has started. ${cfg.githubOptional ? 'Connect Claude or ChatGPT' : 'Connect GitHub'} below, then make your app. Your card is charged ${billing.trialDays() ? `on day ${billing.trialDays() + 1}` : 'when the month ends'} unless you cancel under Billing.` });
+      if (url.searchParams.get('welcome') === 'free') return renderHome(res, user, { notice: `Your free plan has started: ${billing.trialDays()} days, no card needed. ${cfg.githubOptional ? 'Connect Claude or ChatGPT' : 'Connect GitHub'} below, then make your app. After ${billing.trialDays()} days your app stays online, but it can't be changed unless you upgrade.` });
       if (url.searchParams.get('welcome')) return renderHome(res, user, { notice: `Welcome to ${cfg.orgName} App Factory. Your plan is active: ${cfg.githubOptional ? 'connect Claude' : 'connect GitHub'} below, then make your first app.` });
       return renderHome(res, user, { notice: url.searchParams.get('linked') ? `Your GitHub account is connected. GitHub has emailed you an invitation to join ${cfg.githubOwner}, and one for each app you've been added to: accept them to start.` : null });
     }
@@ -1285,6 +1327,9 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   };
   server.service = service;
   server.limits = limits;
+  server.billing = billing;
+  server.registry = registry;
+  server.connector = connector;
   return server;
 }
 

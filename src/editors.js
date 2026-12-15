@@ -145,7 +145,7 @@ export function createEditors({ cfg, github, registry, log = console, onAccess }
       }
       const before = await registry.getUser(user.email);
       const prevLogin = before?.verified ? before.githubUser : null;
-      await registry.putUser(user.email, { githubUser: login, githubId: id, verified: true, name: user.name, linkedAt: new Date().toISOString() });
+      await registry.putUser(user.email, { ...(before || {}), githubUser: login, githubId: id, verified: true, name: user.name, linkedAt: new Date().toISOString() });
 
       for (const app of await registry.all()) {
         if (!app.steps?.repo) continue;

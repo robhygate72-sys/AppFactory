@@ -554,7 +554,7 @@ export function chatLink(app, cfg) {
   return `https://claude.ai/new?q=${encodeURIComponent(connectorPrompt(app, { cfg }))}`;
 }
 
-function appCard(app, { user, cfg, live, perms, review, profile, storageReady, connected = false, refCode, limitsOf, isOver, domainInfo = null }) {
+function appCard(app, { user, cfg, live, perms, review, profile, storageReady, connected = false, refCode, limitsOf, isOver, domainInfo = null, readOnly = false }) {
   const canManage = perms ? perms.canManage(app) : user.isAdmin || app.createdBy === user.email;
   const canEdit = perms ? perms.canEdit(app) : canManage;
   const linked = !!(profile?.verified && profile.githubUser);
@@ -613,7 +613,7 @@ ${openai}
 ${up ? appShare(app, { cfg, refCode }) : ''}
 ${canEdit && app.status === 'failed' ? `<form method="post" action="/apps/${esc(app.slug)}/retry">${csrf}<button>Retry</button></form>` : ''}
 </div>
-${app.steps.repo && !canEdit ? `<p class="meta" style="margin-top:8px">To change this app, ask ${esc(app.createdBy)} to add you as an editor.</p>` : ''}
+${app.steps.repo && !canEdit ? (readOnly && app.createdBy === user.email ? `<p class="meta" style="margin-top:8px">Your free plan has ended, so this app can't be changed. It stays online. <a href="/plans">Upgrade</a> to change it again.</p>` : `<p class="meta" style="margin-top:8px">To change this app, ask ${esc(app.createdBy)} to add you as an editor.</p>`) : ''}
 ${app.coolifyUuid && !canManage ? accessSection(app, { user, cfg, canManage }) : ''}
 ${rows.trim() ? `<div class="sets">${rows}</div>` : ''}
 <div class="more">${more}</div>
@@ -687,13 +687,13 @@ export function connectPage({ user, cfg, request, q }) {
   });
 }
 
-export function homePage({ user, cfg, apps, live, error, notice, form = {}, missing = [], profile = {}, waiting = [], perms, reviews = {}, storageReady = false, connector = null, plan = null, upsell = null, refCode = '', limitsOf = null, allowance = null, isOver = null, domainInfo = null, myTickets = [] }) {
+export function homePage({ user, cfg, apps, live, error, notice, form = {}, missing = [], profile = {}, waiting = [], perms, reviews = {}, storageReady = false, connector = null, plan = null, upsell = null, refCode = '', limitsOf = null, allowance = null, isOver = null, domainInfo = null, myTickets = [], readOnly = false }) {
   const busy = apps.some((a) => ['queued', 'provisioning', 'building', 'checking'].includes(a.status));
   const mine = apps.filter((a) => a.createdBy === user.email);
   const editing = apps.filter((a) => a.createdBy !== user.email && (a.editors || []).some((e) => e.email === user.email));
   const others = apps.filter((a) => a.createdBy !== user.email && !editing.includes(a));
   const connected = !!connector?.connections?.length;
-  const card = (a) => appCard(a, { user, cfg, live: live[a.slug], perms, review: reviews[a.slug], profile, storageReady, connected, refCode, limitsOf, isOver, domainInfo });
+  const card = (a) => appCard(a, { user, cfg, live: live[a.slug], perms, review: reviews[a.slug], profile, storageReady, connected, refCode, limitsOf, isOver, domainInfo, readOnly });
   const mayCreate = cfg.githubOptional || (profile.verified && profile.githubUser) || user.isAdmin;
   const planName = plan?.id ? plan.id.charAt(0).toUpperCase() + plan.id.slice(1) : '';
   return layout({
@@ -702,13 +702,15 @@ export function homePage({ user, cfg, apps, live, error, notice, form = {}, miss
     user,
     refresh: busy ? 5 : 0,
     body: `<div class="hello"><h1>Hi ${esc(user.name.split(' ')[0])}</h1><span class="sp"></span>
-${plan ? `<form method="post" action="/billing/portal" class="myplan"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><span>${plan.id === 'trial' ? `<b>Free month</b>${plan.trialEnd ? ` until ${esc(new Date(plan.trialEnd * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }))}, then Starter` : ''}` : planName ? `<b>${esc(planName)}</b> plan` : 'No plan'}${plan.max ? ` · ${mine.length} of ${esc(plan.max)} app${plan.max === 1 ? '' : 's'}` : ''}${allowance?.buildsPerDay != null ? ` · ${esc(allowance.buildsToday)} of ${esc(allowance.buildsPerDay)} builds today` : ''}${allowance?.supportHours != null && cfg.supportEmail ? ` · <a href="mailto:${esc(cfg.supportEmail)}">Help</a> within ${esc(allowance.supportHours)}h` : ''}${plan.status === 'past_due' ? ' · <span style="color:var(--bad)">payment failed</span>' : ''}</span><button class="ghost small">Billing</button></form>` : ''}</div>
+${plan ? (plan.id === 'trial' && plan.free
+  ? `<div class="myplan"><span><b>Free plan</b> · ${plan.free.ended ? `<span style="color:var(--bad)">ended ${esc(new Date(plan.free.endsAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }))}: your app stays online but can't be changed</span>` : `${esc(plan.free.daysLeft)} day${plan.free.daysLeft === 1 ? '' : 's'} left, no card needed`}${plan.max ? ` · ${mine.length} of ${esc(plan.max)} app${plan.max === 1 ? '' : 's'}` : ''}</span><a class="btn small" href="/plans">Upgrade</a></div>`
+  : `<form method="post" action="/billing/portal" class="myplan"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><span>${plan.id === 'trial' ? `<b>Free month</b>${plan.trialEnd ? ` until ${esc(new Date(plan.trialEnd * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }))}, then Starter` : ''}` : planName ? `<b>${esc(planName)}</b> plan` : 'No plan'}${plan.max ? ` · ${mine.length} of ${esc(plan.max)} app${plan.max === 1 ? '' : 's'}` : ''}${allowance?.buildsPerDay != null ? ` · ${esc(allowance.buildsToday)} of ${esc(allowance.buildsPerDay)} builds today` : ''}${allowance?.supportHours != null && cfg.supportEmail ? ` · <a href="mailto:${esc(cfg.supportEmail)}">Help</a> within ${esc(allowance.supportHours)}h` : ''}${plan.status === 'past_due' ? ' · <span style="color:var(--bad)">payment failed</span>' : ''}</span><button class="ghost small">Billing</button></form>`) : ''}</div>
 ${upsell && (editing.length || others.length) ? `<p class="lead">${editing.length ? `You can change ${editing.length === 1 ? esc(editing[0].name) : `${editing.length} apps`} with Claude or ChatGPT. ` : ''}${others.length ? 'Apps shared with you are under <b>Shared with you</b>.' : ''}</p>` : ''}
 ${notice ? `<div class="note" style="margin-bottom:14px">${esc(notice)}</div>` : ''}
 ${missing.length ? `<div class="err">App Factory isn't fully set up yet. Missing settings: ${missing.map(esc).join(', ')}.</div>` : ''}
 ${connected ? '' : connectorBox({ user, connector })}
 ${cfg.githubOptional ? '' : githubBox({ user, cfg, profile, waiting })}
-${upsell ? (error ? `<div class="err">${esc(error)}</div>` : '') : `<details class="card new" id="new"${!mine.length || error || form.name ? ' open' : ''}><summary>New app</summary><form method="post" action="/apps" id="f">
+${upsell ? (error ? `<div class="err">${esc(error)}</div>` : '') : readOnly ? `${error ? `<div class="err">${esc(error)}</div>` : ''}<div class="note" style="margin-bottom:14px"><b>Your free plan has ended.</b> Your app stays online, but changes are switched off and new apps can't be made. <a href="/plans">Upgrade</a> to change it again.</div>` : `<details class="card new" id="new"${!mine.length || error || form.name ? ' open' : ''}><summary>New app</summary><form method="post" action="/apps" id="f">
 <input type="hidden" name="csrf" value="${esc(user.csrf)}">
 ${error ? `<div class="err">${esc(error)}</div>` : ''}
 <label for="name">Name</label>
@@ -874,7 +876,7 @@ export function usersPage({ user, cfg, people, billingOn }) {
 <tr><th>Website</th><td>${web}<div class="meta">Last signed in: ${at(d.lastLoginAt)}<br>Last seen: ${at(d.lastSeenAt)}<br>${esc(d.logins)} sign-in${d.logins === 1 ? '' : 's'} recorded${d.signedOutAt ? `<br>Signed out: ${at(d.signedOutAt)}` : ''}</div></td></tr>
 <tr><th>Claude / AI tools</th><td>${ai}${c.connections.length ? `<div class="meta">${c.connections.map((x) => `${esc(x.client)}, connected ${at(x.since)}`).join('<br>')}<br>Last used: ${at(c.lastSeenAt)}${c.client ? ` (${esc(c.client)})` : ''}</div>` : c.lastSeenAt ? `<div class="meta">Last used: ${at(c.lastSeenAt)}${c.client ? ` (${esc(c.client)})` : ''}</div>` : ''}</td></tr>
 <tr><th>Access</th><td>${esc(p.role)}${p.invited ? ' <span class="meta">(invited)</span>' : ''}</td></tr>
-<tr><th>Plan</th><td>${esc(p.plan)}${billingOn && p.subscription ? ` <span class="pill ${p.subscription === 'active' || p.subscription === 'trialing' ? 'ok' : 'warn'}">${esc(p.subscription)}</span>` : ''}${p.trialEnd ? ` <span class="meta">trial ends ${esc(String(p.trialEnd).slice(0, 10))}</span>` : ''}</td></tr>
+<tr><th>Plan</th><td>${esc(p.plan)}${billingOn && p.subscription ? ` <span class="pill ${p.subscription === 'active' || p.subscription === 'trialing' ? 'ok' : 'warn'}">${esc(p.subscription)}</span>` : ''}${p.trialEnd ? ` <span class="meta">trial ends ${esc(String(p.trialEnd).slice(0, 10))}</span>` : ''}${p.freeEnds ? ` <span class="meta">free plan ${Date.parse(p.freeEnds) > Date.now() ? 'ends' : 'ended'} ${esc(String(p.freeEnds).slice(0, 10))}</span>` : ''}</td></tr>
 <tr><th>Terms</th><td>${p.terms ? `<span class="pill ok">Accepted</span>${p.terms === true ? '' : ` <span class="meta">${esc(String(p.terms).slice(0, 10))}</span>`}` : '<span class="pill warn">Not accepted</span>'}</td></tr>
 <tr><th>GitHub</th><td>${p.github ? `${esc(p.github.user)} ${p.github.verified ? '<span class="pill ok">verified</span>' : '<span class="pill warn">not verified</span>'}` : '<span class="meta">not linked</span>'}</td></tr>
 <tr><th>Apps</th><td>${p.apps.length ? p.apps.map((a) => `<a href="/#app-${esc(a.slug)}">${esc(a.slug)}</a> <span class="meta">${esc(a.suspended ? 'paused' : a.status)}</span>`).join(' · ') : '<span class="meta">owns none</span>'}${p.editorOf.length ? `<div class="meta">Editor on: ${p.editorOf.map(esc).join(', ')}</div>` : ''}</td></tr>
@@ -985,26 +987,29 @@ const planCss = `.plans{display:grid;grid-template-columns:repeat(auto-fit,minma
 .plan ul{margin:4px 0 8px;padding-left:18px;color:#24364A;font-size:14.5px;line-height:1.8}.plan .btn{text-align:center;margin-top:auto}`;
 
 // Signed in with Google, but not on a plan yet.
-// The free month as a card: what it includes, and that the card is taken now.
-function trialCard(trial, href) {
+// The free plan as a card: what it includes, and that no card is needed.
+function trialCard(trial, { href = '', csrf = '' } = {}) {
   const l = trial.limits;
-  const then = trial.then && money(trial.then) ? `${money(trial.then)}${per(trial.then)}` : 'the Starter price';
+  const then = trial.then && money(trial.then) ? `${money(trial.then)}${per(trial.then)}` : 'a paid plan';
+  const cta = csrf
+    ? `<form method="post" action="/billing/free" style="margin:0"><input type="hidden" name="csrf" value="${esc(csrf)}"><button class="btn ghost">Start free, no card</button></form>`
+    : `<a class="btn ghost" href="${esc(href)}">Start free, no card</a>`;
   return `<div class="plan">
-<h3>Free trial</h3>
-<p class="plan-desc">Try it with one app. Card taken at sign-up, nothing charged for ${esc(trial.days)} days.</p>
+<h3>Free plan</h3>
+<p class="plan-desc">Try it with one app. No card needed. Free for ${esc(trial.days)} days.</p>
 <div class="price">£0<small> for ${esc(trial.days)} days</small></div>
-<ul><li><b>1</b> app, ${esc(l.memoryMb)} MB memory</li><li>${esc(l.storageMb)} MB database, ${esc((l.requestsPerMonth || 0).toLocaleString('en-GB'))} requests a month</li><li>${esc(l.buildsPerDay)} builds a day; sleeps after ${esc(l.sleepAfterMinutes)} idle minutes</li><li>Build it with Claude or ChatGPT (OpenAI)</li><li>A small grey "Built with" line at the top</li><li>Then Starter at ${esc(then)} from day ${esc(trial.days + 1)}, unless you cancel</li></ul>
-<a class="btn ghost" href="${esc(href)}">Start free trial</a></div>`;
+<ul><li><b>1</b> app, ${esc(l.memoryMb)} MB memory</li><li>${esc(l.storageMb)} MB database, ${esc((l.requestsPerMonth || 0).toLocaleString('en-GB'))} requests a month</li><li>${esc(l.buildsPerDay)} builds a day; sleeps after ${esc(l.sleepAfterMinutes)} idle minutes</li><li>Build it with Claude or ChatGPT (OpenAI)</li><li>A small grey "Built with" line at the top</li><li>After ${esc(trial.days)} days your app stays online, but can't be changed until you upgrade (from ${esc(then)})</li></ul>
+${cta}</div>`;
 }
 
-export function plansPage({ user, cfg, plans, chosen, error, trial = null }) {
+export function plansPage({ user, cfg, plans, chosen, error, trial = null, upgrade = false }) {
   return layout({
     title: 'Choose a plan',
     user,
-    body: `<style>${planCss}</style><h1>Choose a plan, ${esc(user.name.split(' ')[0])}</h1>
-<p class="lead">You're signed in as <b>${esc(user.email)}</b>. Pick a plan to start making apps. Payment is handled by Stripe, and you can change or cancel at any time.</p>
+    body: `<style>${planCss}</style><h1>${upgrade ? 'Upgrade' : 'Choose a plan'}, ${esc(user.name.split(' ')[0])}</h1>
+<p class="lead">You're signed in as <b>${esc(user.email)}</b>. ${upgrade ? 'Pick a plan to keep building. Your app stays exactly as it is.' : 'Pick a plan to start making apps.'} Payment is handled by Stripe, and you can change or cancel at any time.</p>
 ${error ? `<div class="err">${esc(error)}</div>` : ''}
-${plans.length ? `<div class="plans">${trial ? trialCard(trial, '/billing/start?plan=trial') : ''}${planCards(plans, { action: (p) => `/billing/start?plan=${encodeURIComponent(p.id)}`, chosen })}${enterpriseCard()}</div>` : '<div class="card">Plans are being set up. Please check back soon.</div>'}
+${plans.length ? `<div class="plans">${trial ? trialCard(trial, { csrf: user.csrf }) : ''}${planCards(plans, { action: (p) => `/billing/start?plan=${encodeURIComponent(p.id)}`, chosen })}${enterpriseCard()}</div>` : '<div class="card">Plans are being set up. Please check back soon.</div>'}
 ${LEGAL ? `<p class="meta">Your plan renews monthly until you cancel. ${legalLinks()}</p>` : ''}
 <p class="meta">Wrong account? <form method="post" action="/auth/logout" style="display:inline"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><button class="ghost small">Sign out</button></form></p>`,
   });
@@ -1070,7 +1075,7 @@ nav .btn{white-space:nowrap}
 <div class="hero-grid"><div>
 <h1>The app you keep wishing you had.<br><em>Built today.</em></h1>
 <p class="lead">The spreadsheet you email round, the paper form, the job you redo by hand every Friday. Describe it in a sentence, and your AI turns it into a real app that you and your team open on any phone. No developer, no waiting list, no IT ticket.</p>
-${trial ? `<p style="margin:0 0 16px"><a class="btn" href="${esc(`${f}/billing/start?plan=trial${r ? `&${r}` : ''}`)}">Try it free for ${esc(trial.days)} days</a></p>` : ''}<div class="cta"><a class="btn" href="${esc(login)}">Build it with Claude</a><a class="btn" href="${esc(login)}">Build it with OpenAI</a><a class="btn ghost" href="#what">What it does</a></div>
+${trial ? `<p style="margin:0 0 16px"><a class="btn" href="${esc(`${f}/billing/start?plan=trial${r ? `&${r}` : ''}`)}">Try it free for ${esc(trial.days)} days, no card</a></p>` : ''}<div class="cta"><a class="btn" href="${esc(login)}">Build it with Claude</a><a class="btn" href="${esc(login)}">Build it with OpenAI</a><a class="btn ghost" href="#what">What it does</a></div>
 <p style="color:#C9D6E6;font-size:14px;margin:14px 0 0">Works with the AI you already use: Claude or ChatGPT. You connect it <a href="#ai" style="color:#fff">once</a>.</p>
 </div>
 <div class="mock" aria-hidden="true"><div class="bar"><i></i><i></i><i></i></div>
@@ -1154,7 +1159,7 @@ ${db ? '<div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="
 
 <section class="dark" id="plans"><div class="wrap">
 <h2>Plans</h2><p class="sub">Pick the plan that fits how many apps you want to run. Change or cancel any time.</p>
-${plans.length ? `<div class="plans">${trial ? trialCard(trial, `${f}/billing/start?plan=trial${r ? `&${r}` : ''}`) : ''}${planCards(plans, { action: (p) => `${f}/billing/start?plan=${encodeURIComponent(p.id)}${r ? `&${r}` : ''}`, cta: 'Start with' })}${enterpriseCard()}</div><p class="sub" style="font-size:14px;margin:0">Payments are handled securely by Stripe.</p>` : `<div class="plan" style="max-width:520px"><h3>Plans are on their way</h3><p class="plan-desc">Sign in now and you'll be able to choose one as soon as they open.</p><a class="btn" href="${esc(login)}">Sign in</a></div>`}
+${plans.length ? `<div class="plans">${trial ? trialCard(trial, { href: `${f}/billing/start?plan=trial${r ? `&${r}` : ''}` }) : ''}${planCards(plans, { action: (p) => `${f}/billing/start?plan=${encodeURIComponent(p.id)}${r ? `&${r}` : ''}`, cta: 'Start with' })}${enterpriseCard()}</div><p class="sub" style="font-size:14px;margin:0">Payments are handled securely by Stripe.</p>` : `<div class="plan" style="max-width:520px"><h3>Plans are on their way</h3><p class="plan-desc">Sign in now and you'll be able to choose one as soon as they open.</p><a class="btn" href="${esc(login)}">Sign in</a></div>`}
 </div></section>
 
 <section><div class="wrap" style="max-width:820px">
@@ -1166,7 +1171,7 @@ ${plans.length ? `<div class="plans">${trial ? trialCard(trial, `${f}/billing/st
 <details><summary>What are the limits?</summary><p>Each plan sets how many apps you can have, and how much memory, processor time, database space, visits a month and how many builds a day each one gets. Starter apps go to sleep when nobody is using them and wake on the next visit; Pro apps are always on and can use your own domain. The plans above list them. If an app outgrows Starter, moving to Pro raises its limits within a few minutes.</p></details>
 <details><summary>What is the "Built with" line?</summary><p>On Starter, a small grey line at the top of your apps says "Built with ${name}". Pro turns it off.</p></details>
 <details><summary>Who can see my apps?</summary><p>A new app opens for you alone. You can add named people, or make it public for anyone on the web.</p></details>
-${trial ? `<details><summary>Is there a free trial?</summary><p>Yes: ${esc(trial.days)} days with one small app. You add a card when you start, and it is first charged when the month ends and you move to Starter. Cancel before then from Billing and you pay nothing. One free month per account.</p></details>` : ''}
+${trial ? `<details><summary>Is there a free plan?</summary><p>Yes: ${esc(trial.days)} days with one small app, and no card needed. After that your app stays online, but it can't be changed unless you upgrade, and we'll email you now and then to remind you. One free plan per account.</p></details>` : ''}
 <details><summary>Can I cancel?</summary><p>Yes, any time, from Manage billing. When your plan ends you can no longer change your apps${pauseDays ? `, and after ${pauseDays} days they are paused. They are kept for at least 90 days: choose a plan again and they start within a few minutes` : ''}.</p></details>
 </div></section>
 

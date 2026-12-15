@@ -39,11 +39,13 @@ export function verifyStripeSignature(secret, payload, header, now = Date.now(),
 export function createBilling({ cfg, registry, fetchImpl = fetch, log = console, now = () => Date.now() }) {
   const plans = parsePlans(cfg.plans);
   const enabled = () => !!cfg.stripeSecretKey && plans.length > 0;
-  // The free month is a Stripe trial of the Starter price. While Stripe says "trialing",
-  // the person is on the "trial" plan, with its own (tight) limits; when the trial ends and
-  // Stripe charges the card, they are on Starter.
+  // The free plan: no card, FREE_DAYS long, with its own (tight) limits ("trial" in
+  // src/limits.js). When it ends the person stays a member, so they can sign in, see their
+  // one app (still online) and upgrade, but nothing can be changed (readOnly). Someone who
+  // has ever had a paid plan doesn't go back to it. (Older free months were a Stripe trial of
+  // Starter: while Stripe says "trialing" they are on the same plan, and then on Starter.)
   const TRIAL = { id: 'trial', priceId: null, maxApps: 1 };
-  const trialOffered = () => !!cfg.trialDays && plans.some((p) => p.id === 'starter');
+  const trialOffered = () => !!cfg.freeDays;
   const planFor = (id) => (id === 'trial' ? TRIAL : plans.find((p) => p.id === id) || null);
   const memberPlan = (sub) => (sub.status === 'trialing' && sub.plan === 'starter' ? 'trial' : sub.plan);
   const planForPrice = (priceId) => plans.find((p) => p.priceId === priceId) || null;
@@ -52,14 +54,21 @@ export function createBilling({ cfg, registry, fetchImpl = fetch, log = console,
   // Who has a live plan, kept in memory so the sign-in checks stay synchronous. Refreshed
   // from the shared record every 30 seconds and after every change made here.
   let members = new Map(); // email -> plan id
+  let freeEnds = new Map(); // email -> when their free plan ends (ms), for people on it
   let loadedAt = 0;
   async function refresh() {
     const next = new Map();
+    const ends = new Map();
     for (const [email, person] of Object.entries(await registry.allUsers())) {
       const sub = person?.subscription;
       if (sub && LIVE.has(sub.status) && planFor(sub.plan)) next.set(norm(email), memberPlan(sub));
+      else if (person?.free?.startedAt && !sub) {
+        next.set(norm(email), 'trial');
+        ends.set(norm(email), Date.parse(person.free.endsAt) || Date.parse(person.free.startedAt) + cfg.freeDays * 86400000);
+      }
     }
     members = next;
+    freeEnds = ends;
     loadedAt = now();
   }
   const fresh = () => (now() - loadedAt > 30000 ? refresh().catch((e) => log.error?.(`[billing] ${e.message}`)) : null);
@@ -148,12 +157,52 @@ export function createBilling({ cfg, registry, fetchImpl = fetch, log = console,
     plans: () => plans,
     publicPlans,
     trialOffered,
-    trialDays: () => cfg.trialDays,
-    // May this person start a free month? Once per account, and never after having a plan.
+    trialDays: () => cfg.freeDays,
+    // May this person start the free plan? Once per account, and never after having a plan.
     async trialAllowed(email) {
       if (!trialOffered()) return false;
       const person = (await registry.getUser(email)) || {};
-      return !person.trialUsed && !person.subscription;
+      return !person.free && !person.trialUsed && !person.subscription;
+    },
+    // Starts the free plan: no card, so nothing to confirm with Stripe.
+    async startFree(email) {
+      email = norm(email);
+      if (!(await api.trialAllowed(email))) throw Object.assign(new Error('The free plan is for new accounts only, and this one has already had a plan. Choose a plan below.'), { status: 400 });
+      const person = (await registry.getUser(email)) || {};
+      const at = now();
+      await registry.putUser(email, { ...person, free: { startedAt: new Date(at).toISOString(), endsAt: new Date(at + cfg.freeDays * 86400000).toISOString() } });
+      await refresh();
+      log.info?.(`[billing] ${email} started the free plan (${cfg.freeDays} days)`);
+      return api.freeStatus(email);
+    },
+    // Synchronous: where this person stands on the free plan, or null if they aren't on it.
+    freeStatus(email) {
+      fresh();
+      const e = norm(email);
+      if (members.get(e) !== 'trial' || !freeEnds.has(e)) return null;
+      const endsAt = freeEnds.get(e);
+      return { endsAt: new Date(endsAt).toISOString(), ended: now() >= endsAt, daysLeft: Math.max(0, Math.ceil((endsAt - now()) / 86400000)) };
+    },
+    // The free plan has ended: they can sign in and look, but nothing can be changed.
+    isReadOnly(email) {
+      return !!api.freeStatus(email)?.ended;
+    },
+    // Reminder bookkeeping on someone's free-plan record (read, change, write back).
+    async updateFree(email, patch) {
+      const person = await registry.getUser(email);
+      if (!person?.free) return null;
+      person.free = { ...person.free, ...patch };
+      await registry.putUser(email, person);
+      return person.free;
+    },
+    // Everyone on the free plan, from the shared record (for the reminder emails).
+    async freeAccounts() {
+      const out = [];
+      for (const [email, person] of Object.entries(await registry.allUsers())) {
+        if (!person?.free?.startedAt || person.subscription) continue;
+        out.push({ email: norm(email), name: person.name || '', ...person.free, endsAt: person.free.endsAt || new Date(Date.parse(person.free.startedAt) + cfg.freeDays * 86400000).toISOString() });
+      }
+      return out;
     },
     refresh,
     // Synchronous: is this email on a live plan? (Used by every sign-in check.)
@@ -168,9 +217,7 @@ export function createBilling({ cfg, registry, fetchImpl = fetch, log = console,
 
     // Stripe Checkout for this signed-in person and plan. Returns the page to send them to.
     async checkoutUrl(user, planId, ref = '') {
-      const trial = planId === 'trial';
-      if (trial && !(await api.trialAllowed(user.email))) throw Object.assign(new Error('The free month is for new accounts only, and this one has already had a plan or a trial. Choose a plan below.'), { status: 400 });
-      const plan = trial ? planFor('starter') : planFor(planId);
+      const plan = planFor(planId);
       if (!plan || !plan.priceId) throw Object.assign(new Error('Choose one of the plans.'), { status: 400 });
       const person = (await registry.getUser(user.email)) || {};
       const form = {
@@ -181,8 +228,7 @@ export function createBilling({ cfg, registry, fetchImpl = fetch, log = console,
         'metadata[email]': user.email,
         'subscription_data[metadata][email]': user.email,
         ...(ref ? { 'metadata[ref]': ref, 'subscription_data[metadata][ref]': ref } : {}),
-        // The free month: the card is taken now and first charged when the month ends.
-        ...(trial ? { 'subscription_data[trial_period_days]': String(cfg.trialDays), payment_method_collection: 'always', 'subscription_data[metadata][trial]': 'yes' } : { allow_promotion_codes: 'true' }),
+        allow_promotion_codes: 'true',
         success_url: `${cfg.publicUrl}/billing/success?session_id={CHECKOUT_SESSION_ID}`,
         cancel_url: `${cfg.publicUrl}/`,
       };

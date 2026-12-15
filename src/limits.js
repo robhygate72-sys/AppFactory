@@ -146,7 +146,7 @@ export function createLimits({ cfg, billing, registry, log = console, now = () =
     const paid = billing?.enabled?.() ? billing.planOf(e) : null;
     const invited = (cfg.allowedEmails || []).includes(e) || (cfg.allowedDomains || []).includes(e.split('@')[1]);
     if (invited || !billing?.enabled?.()) return { plan: null, kind: 'invited', ...UNLIMITED, apps: cfg.maxAppsPerUser, memoryMb: mbOf(cfg.appMemoryLimit) };
-    if (paid) return { kind: 'plan', ...ofPlan(paid.id) };
+    if (paid) return { kind: 'plan', ...ofPlan(paid.id), readOnly: !!billing.isReadOnly?.(e) };
     // No live plan: nothing new may be made.
     return { ...ofPlan('starter'), plan: null, kind: 'none', apps: 0, badge: true };
   }
@@ -202,6 +202,7 @@ export function createLimits({ cfg, billing, registry, log = console, now = () =
     // Says why not, or null if this owner may start another build today.
     buildRefusal(app) {
       const l = forApp(app);
+      if (l.readOnly) return 'the free plan has ended, so this app can no longer be changed or rebuilt. It stays online. Upgrade to change it again';
       if (l.buildsPerDay == null) return null;
       const n = buildsToday(app.createdBy);
       return n >= l.buildsPerDay ? `${app.createdBy}'s plan allows ${l.buildsPerDay} builds a day, and ${n} have run today. Builds open again at midnight UTC${l.plan === 'starter' ? ', or move to Pro for more' : ''}.` : null;

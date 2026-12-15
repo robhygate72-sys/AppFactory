@@ -942,6 +942,10 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
   async function callTool(user, name, args) {
     const fn = Object.hasOwn(tools, name) ? tools[name] : null;
     if (!fn) return { isError: true, content: [{ type: 'text', text: `There is no tool called "${name}".` }] };
+    // The free plan has ended: the AI can look at the app but change nothing (sending a request for help is still fine).
+    if (user.readOnly && !toolDefs.find((t) => t.name === name)?.read && name !== 'send_feedback') {
+      return { isError: true, content: [{ type: 'text', text: `The person's free plan has ended, so their app can be read but not changed, and no new apps can be made. The app stays online. Tell them to upgrade at ${cfg.publicUrl}/plans to change it again.` }] };
+    }
     try {
       throttle(user.email);
       if (ops.termsOk && !(await ops.termsOk(user.email))) return { isError: true, content: [{ type: 'text', text: `Before using ${org} App Factory, ${user.email} has to agree to its Terms of Service. Open ${cfg.publicUrl}, sign in and agree, then try again.` }] };
