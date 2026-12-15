@@ -113,6 +113,17 @@ export function createCoolify(cfg) {
       const r = await api('GET', `/applications/${uuid}/envs`);
       return [...new Set((Array.isArray(r) ? r : []).filter((e) => !e.is_preview).map((e) => e.key))].sort();
     },
+    // Every variable with its Coolify id (no values), for removing one.
+    async listEnvs(uuid) {
+      const r = await api('GET', `/applications/${uuid}/envs`);
+      return (Array.isArray(r) ? r : []).filter((e) => !e.is_preview).map((e) => ({ key: e.key, uuid: e.uuid }));
+    },
+    // Remove one environment variable from an app (every copy of that name).
+    async deleteEnv(uuid, key) {
+      const hits = (await this.listEnvs(uuid)).filter((e) => e.key === key);
+      for (const e of hits) await api('DELETE', `/applications/${uuid}/envs/${e.uuid}`);
+      return hits.length;
+    },
     // What the running app has printed lately.
     async appLogs(uuid, lines = 100) {
       const r = await api('GET', `/applications/${uuid}/logs?lines=${lines}`);

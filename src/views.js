@@ -418,7 +418,30 @@ function secretsSection(app, { user }) {
 ${requests}
 <form method="post" action="/apps/${esc(app.slug)}/secrets" class="copy" style="margin-top:8px">${csrf}
 <input name="name" required pattern="[A-Z][A-Z0-9_]{0,63}" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Secret name" placeholder="NAME_OF_SECRET" style="flex:1;min-width:140px">
-<input ${field}><button>Save secret</button></form></details>`;
+<input ${field}><button>Save secret</button></form>
+<p class="meta" style="margin:10px 0 0"><a href="/apps/${esc(app.slug)}/secrets">See, edit and remove all of this app's secrets</a></p></details>`;
+}
+
+// Every secret on one app. One form: any Save button saves every box that has a value.
+// A secret can be removed only when the app's code doesn't mention it.
+export function secretsPage({ user, app, rows = [], waiting = [], error, notice, scanError = '' }) {
+  const csrf = `<input type="hidden" name="csrf" value="${esc(user.csrf)}">`;
+  const slug = esc(app.slug);
+  const pillOf = { used: '<span class="pill ok">Used in code</span>', unused: '<span class="pill warn">Not used in code</span>', unknown: '<span class="pill">Couldn\'t check</span>', system: '<span class="pill">Set by App Factory</span>' };
+  const box = (name, ph) => `<input type="password" name="v_${esc(name)}" autocomplete="new-password" autocapitalize="off" spellcheck="false" aria-label="New value for ${esc(name)}" placeholder="${esc(ph)}" style="flex:1;min-width:160px">`;
+  const rowHtml = rows.map((r) => `<div class="editor"><div><b>${esc(r.name)}</b> ${pillOf[r.state] || ''}</div>
+${r.state === 'system' ? '<span class="meta">Managed by App Factory.</span>' : `<div class="copy" style="margin:6px 0 0">${box(r.name, 'Leave blank to keep the current value')}<button class="small">Save</button>${r.state === 'unused' ? `<button class="small ghost" type="submit" form="rm-${esc(r.name)}" onclick="return confirm('Remove ${esc(r.name)} from ${esc(app.name)}? The app restarts without it.')">Remove</button>` : ''}</div>`}</div>`).join('');
+  const waitHtml = waiting.map((r) => `<div class="editor"><div><b>${esc(r.name)}</b> <span class="pill warn">Waiting for you</span><br><span class="meta">${esc(r.reason || '')}${r.by ? ` · asked by ${esc(r.by)}` : ''}</span></div>
+<div class="copy" style="margin:6px 0 0">${box(r.name, 'Paste the value')}<button class="small">Save</button><button class="small ghost" type="submit" form="rm-${esc(r.name)}">Dismiss</button></div></div>`).join('');
+  const removers = [...rows.filter((r) => r.state === 'unused'), ...waiting].map((r) => `<form id="rm-${esc(r.name)}" method="post" action="/apps/${slug}/secrets/remove" style="display:none">${csrf}<input type="hidden" name="name" value="${esc(r.name)}"></form>`).join('');
+  return layout({ title: `${app.name} secrets`, user, body: `<p class="meta"><a href="/#app-${slug}">← ${esc(app.name)}</a></p>
+<h1>Secrets for ${esc(app.name)}</h1>
+<p class="lead">Values can't be read back. Type a new value to change one, then press any Save: every box with a value is saved together and the app restarts once. Blank boxes are left alone.</p>
+${error ? `<div class="err">${esc(error)}</div>` : ''}${notice ? `<div class="note">${esc(notice)}</div>` : ''}${scanError ? `<div class="err">Couldn't read the app's code to check which secrets are used: ${esc(scanError)}. Remove is off until that works.</div>` : ''}
+<form method="post" action="/apps/${slug}/secrets">${csrf}
+${rowHtml || (waitHtml ? '' : '<p class="meta">This app has no secrets yet.</p>')}${waitHtml}
+<div class="editor"><div><b>Add a secret</b></div><div class="copy" style="margin:6px 0 0"><input name="new_name" pattern="[A-Z][A-Z0-9_]{0,63}" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Secret name" placeholder="NAME_OF_SECRET" style="flex:1;min-width:140px"><input type="password" name="new_value" autocomplete="new-password" aria-label="Secret value" placeholder="Paste the value" style="flex:1;min-width:160px"></div></div>
+<button style="margin-top:12px">Save all secrets</button></form>${removers}` });
 }
 
 // Removing an app: the admin has to type its name, so the wrong one can't go by a slip.

@@ -228,7 +228,11 @@ before(async () => {
     let mm;
     if ((mm = req.url.match(/^\/api\/v1\/applications\/([^/]+)\/logs\?lines=(\d+)$/))) return json(200, { logs: `listening on 3000\nconnected to postgres://app_x:s3cretpw@db-server:5432/app_x\n(${mm[2]} lines asked)` });
     if ((mm = req.url.match(/^\/api\/v1\/deployments\/(dep-[^/?]+)$/))) return json(200, { deployment_uuid: mm[1], logs: JSON.stringify([{ output: 'Step 1/4 : FROM node:22' }, { output: 'secret step', hidden: true }, { output: 'npm ERR! missing script: build' }]) });
-    if ((mm = req.url.match(/^\/api\/v1\/applications\/([^/]+)\/envs$/)) && req.method === 'GET') return json(200, Object.keys(appEnvs.get(mm[1]) || {}).map((key) => ({ key, value: 'hidden', is_preview: false })));
+    if ((mm = req.url.match(/^\/api\/v1\/applications\/([^/]+)\/envs$/)) && req.method === 'GET') return json(200, Object.keys(appEnvs.get(mm[1]) || {}).map((key) => ({ key, uuid: `env-${key}`, value: 'hidden', is_preview: false })));
+    if ((mm = req.url.match(/^\/api\/v1\/applications\/([^/]+)\/envs\/env-([A-Z0-9_]+)$/)) && req.method === 'DELETE') {
+      const envs = { ...(appEnvs.get(mm[1]) || {}) }; delete envs[mm[2]]; appEnvs.set(mm[1], envs);
+      return json(200, { message: 'Environment variable deleted.' });
+    }
     if ((mm = req.url.match(/^\/api\/v1\/applications\/([^/]+)\/envs$/))) {
       const envs = appEnvs.get(mm[1]) || {};
       if (req.method === 'PATCH' && !(b.key in envs)) return json(404, { message: 'Environment variable not found.' });
@@ -1532,6 +1536,34 @@ test('an AI tool can make an app, change its code, watch the build and configure
   assert.equal(afterSecret.secrets_waiting_for_owner, undefined);
   assert.ok(afterSecret.settings.includes('STRIPE_KEY'));
   assert.doesNotMatch(JSON.stringify(afterSecret), /sk_live_secret1/);
+  // The secrets page: every secret, which ones the code uses, save-all, and remove only the unused.
+  await tool(T, 'set_setting', { app: 'pump-log', name: 'OLD_TOKEN', value: 'old-token-value' });
+  await tool(T, 'write_files', { app: 'pump-log', message: 'Use the keys', files: [{ path: 'src/pay.js', content: 'const k = process.env.STRIPE_KEY;\nconst m = process.env.MAPS_KEY;\n' }] });
+  const pageRes = await fetch(`${factoryUrl}/apps/pump-log/secrets`, { headers: { cookie: me.cookie } });
+  const pageHtml = await pageRes.text();
+  assert.equal(pageRes.status, 200);
+  assert.match(pageHtml, /STRIPE_KEY<\/b> <span class="pill ok">Used in code/);
+  assert.match(pageHtml, /OLD_TOKEN<\/b> <span class="pill warn">Not used in code/);
+  assert.match(pageHtml, /Set by App Factory/);
+  assert.doesNotMatch(pageHtml, /sk_live_secret1|old-token-value/);
+  assert.doesNotMatch(pageHtml, /form="rm-STRIPE_KEY"/);
+  assert.match(pageHtml, /form="rm-OLD_TOKEN"/);
+  // Any Save saves every box that has a value; blank boxes are left alone.
+  const saveAll = await putSecret({ v_STRIPE_KEY: 'sk_live_secret2', v_MAPS_KEY: 'maps2', v_OLD_TOKEN: '', new_name: 'EXTRA_KEY', new_value: 'extra1' });
+  assert.equal(saveAll.status, 200);
+  assert.match(await saveAll.text(), /Saved STRIPE_KEY, MAPS_KEY, EXTRA_KEY on/);
+  assert.deepEqual([appEnvs.get('app-pump-log').STRIPE_KEY, appEnvs.get('app-pump-log').MAPS_KEY, appEnvs.get('app-pump-log').EXTRA_KEY, appEnvs.get('app-pump-log').OLD_TOKEN], ['sk_live_secret2', 'maps2', 'extra1', 'old-token-value']);
+  assert.equal((await putSecret({ v_STRIPE_KEY: 'fine', v_MAPS_KEY: 'a\nb' })).status, 400);
+  assert.equal(appEnvs.get('app-pump-log').STRIPE_KEY, 'sk_live_secret2', 'one bad value saves nothing');
+  const removeSecret = (name) => fetch(`${factoryUrl}/apps/pump-log/secrets/remove`, { method: 'POST', redirect: 'manual', headers: { cookie: me.cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ csrf: csrfD, name }) });
+  const keepUsed = await removeSecret('STRIPE_KEY');
+  assert.equal(keepUsed.status, 400);
+  assert.match(await keepUsed.text(), /used in .*code, so it was kept/);
+  assert.equal((await removeSecret('PORT')).status, 400);
+  const gone = await removeSecret('OLD_TOKEN');
+  assert.equal(gone.status, 200);
+  assert.equal(appEnvs.get('app-pump-log').OLD_TOKEN, undefined);
+  assert.equal(appEnvs.get('app-pump-log').STRIPE_KEY, 'sk_live_secret2');
   assert.ok(await ready(T, 'pump-log'));
   const store = await tool(T, 'enable_storage', { app: 'pump-log' });
   assert.equal(store.shared_storage, 'on');

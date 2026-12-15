@@ -12,7 +12,7 @@ import { createGitHub } from './github.js';
 import { createCoolify } from './coolify.js';
 import { createRegistry } from './registry.js';
 import { createProvisioner, toSlug, validateSlug, isActive } from './provision.js';
-import { helpPage, loginPage, homePage, adminPage, usersPage, errorPage, connectPage, guidancePage, setBrand, plansPage, landingPage, limitsPage, legalPage, acceptPage } from './views.js';
+import { secretsPage, helpPage, loginPage, homePage, adminPage, usersPage, errorPage, connectPage, guidancePage, setBrand, plansPage, landingPage, limitsPage, legalPage, acceptPage } from './views.js';
 import { createLimits, FIELDS } from './limits.js';
 import { createTickets, KINDS as REQUEST_KINDS, STATUSES as REQUEST_STATUSES } from './tickets.js';
 import { createBuildQueue } from './queue.js';
@@ -25,6 +25,7 @@ import { createReview } from './review.js';
 import { createDatabases } from './databases.js';
 import { createOAuth } from './oauth.js';
 import { createConnector, ENV_NAME, ENV_RESERVED } from './mcp.js';
+import { scanSecretUse } from './secretscan.js';
 import { createGuidance } from './guidance.js';
 import { createAppFetch } from './appfetch.js';
 import { createMailer } from './mailer.js';
@@ -331,20 +332,72 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       await registry.put(app);
       return { name: key };
     },
-    async setSecret(app, user, name, value) {
+    // Save every secret in `entries` ({ NAME: value }) in one go, then restart the app once.
+    // Nothing is saved unless every name and value is acceptable.
+    async setSecrets(app, user, entries) {
+      if (!app.coolifyUuid) return { error: `${app.name} has to finish setting up first.` };
+      const list = Object.entries(entries || {}).map(([n, v]) => [String(n || '').trim(), v]);
+      if (!list.length) return { error: 'Type a value for at least one secret.' };
+      for (const [key, value] of list) {
+        if (!ENV_NAME.test(key)) return { error: 'A secret\'s name is upper-case letters, digits and underscores, starting with a letter, e.g. STRIPE_API_KEY.' };
+        if (ENV_RESERVED(key)) return { error: `${key} is set by App Factory and can't be changed here.` };
+        if (typeof value !== 'string' || !value || value.length > 8000 || /[\x00\r\n]/.test(value)) return { error: `The value for ${key} must be one line of text, up to 8,000 characters.` };
+      }
+      for (const [key, value] of list) await coolify.setEnv(app.coolifyUuid, key, value);
+      const keys = list.map(([k]) => k);
+      if ((app.secretRequests || []).some((r) => keys.includes(r.name))) {
+        app.secretRequests = app.secretRequests.filter((r) => !keys.includes(r.name));
+        await registry.put(app);
+      }
+      (deps.log || console).info?.(`[secrets] ${user.email} set ${keys.join(', ')} on ${app.slug}`);
+      const r = ops.redeploy(app);
+      return { keys, key: keys[0], restarting: !r.error };
+    },
+    setSecret(app, user, name, value) {
+      return ops.setSecrets(app, user, { [String(name || '').trim()]: value });
+    },
+    // Every secret on the app, with whether its code mentions it. A secret is only called
+    // unused when the whole repo was checked; if that isn't possible it is "unknown".
+    async secretsOverview(app) {
+      if (!app.coolifyUuid) return { error: `${app.name} has to finish setting up first.` };
+      const set = await coolify.listEnvNames(app.coolifyUuid);
+      const names = set.filter((n) => !ENV_RESERVED(n));
+      let scan = null;
+      let scanError = '';
+      if (names.length && app.repo) {
+        try { scan = await scanSecretUse(github, cfg.githubOwner, app.repo, 'main', names); } catch (e) { scanError = e.message; }
+      }
+      const rows = set.map((name) => {
+        if (ENV_RESERVED(name)) return { name, state: 'system' };
+        if (scan?.used.has(name)) return { name, state: 'used' };
+        return { name, state: scan?.complete ? 'unused' : 'unknown' };
+      });
+      const waiting = (app.secretRequests || []).filter((r) => !set.includes(r.name));
+      return { rows, waiting, scanError };
+    },
+    // Take a secret off the app. Only one the code doesn't mention, checked again right now.
+    async removeSecret(app, user, name) {
       if (!app.coolifyUuid) return { error: `${app.name} has to finish setting up first.` };
       const key = String(name || '').trim();
-      if (!ENV_NAME.test(key)) return { error: 'A secret\'s name is upper-case letters, digits and underscores, starting with a letter, e.g. STRIPE_API_KEY.' };
-      if (ENV_RESERVED(key)) return { error: `${key} is set by App Factory and can't be changed here.` };
-      if (typeof value !== 'string' || !value || value.length > 8000 || /[\x00\r\n]/.test(value)) return { error: 'The value must be one line of text, up to 8,000 characters.' };
-      await coolify.setEnv(app.coolifyUuid, key, value);
+      if (!ENV_NAME.test(key)) return { error: 'That isn\'t a secret name.' };
+      if (ENV_RESERVED(key)) return { error: `${key} is set by App Factory and can't be removed.` };
+      const set = await coolify.listEnvNames(app.coolifyUuid);
+      if (!set.includes(key)) {
+        if (!(app.secretRequests || []).some((r) => r.name === key)) return { error: `${app.name} has no secret called ${key}.` };
+      } else {
+        let scan;
+        try { scan = await scanSecretUse(github, cfg.githubOwner, app.repo, 'main', [key]); } catch { return { error: `Couldn't check the code to see whether ${key} is used, so it was kept.` }; }
+        if (scan.used.has(key)) return { error: `${key} is used in ${app.name}'s code, so it was kept.` };
+        if (!scan.complete) return { error: `Couldn't read all of ${app.name}'s code to be sure ${key} is unused, so it was kept.` };
+        await coolify.deleteEnv(app.coolifyUuid, key);
+      }
       if ((app.secretRequests || []).some((r) => r.name === key)) {
         app.secretRequests = app.secretRequests.filter((r) => r.name !== key);
         await registry.put(app);
       }
-      (deps.log || console).info?.(`[secrets] ${user.email} set ${key} on ${app.slug}`);
-      const r = ops.redeploy(app);
-      return { key, restarting: !r.error };
+      (deps.log || console).info?.(`[secrets] ${user.email} removed ${key} from ${app.slug}`);
+      const r = set.includes(key) ? ops.redeploy(app) : {};
+      return { key, restarting: set.includes(key) && !r.error };
     },
     limits,
     wake: (app) => { service.wake(app).catch(() => {}); },
@@ -1037,15 +1090,51 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       return redirect(res, `/#app-${app.slug}`);
     }
 
-    // A secret (API key, token, password) typed into the app's card: straight to the app's settings.
-    const sc = p.match(/^\/apps\/([a-z0-9-]+)\/secrets$/);
-    if (sc && req.method === 'POST') {
-      const app = await ownedApp(res, user, sc[1], 'manage');
+    // All of an app's secrets on one page: edit any, add one, and remove the unused.
+    const sp = p.match(/^\/apps\/([a-z0-9-]+)\/secrets$/);
+    if (sp && req.method === 'GET') {
+      const app = await ownedApp(res, user, sp[1], 'manage');
       if (!app) return;
       try {
-        const r = await ops.setSecret(app, user, form.name, form.value);
+        const o = await ops.secretsOverview(app);
+        if (o.error) return sendError(res, user, 'Not ready', o.error, 409);
+        return send(res, 200, secretsPage({ user, app, ...o }));
+      } catch (e) {
+        return sendError(res, user, 'That didn\'t work', e.message, 502);
+      }
+    }
+    const sr = p.match(/^\/apps\/([a-z0-9-]+)\/secrets\/remove$/);
+    if (sr && req.method === 'POST') {
+      const app = await ownedApp(res, user, sr[1], 'manage');
+      if (!app) return;
+      const back = async (extra) => { const o = await ops.secretsOverview(app).catch(() => ({ rows: [], waiting: [] })); return send(res, extra.error ? 400 : 200, secretsPage({ user, app, ...o, ...extra })); };
+      try {
+        const r = await ops.removeSecret(app, user, form.name);
+        if (r.error) return back({ error: r.error });
+        return back({ notice: `${r.key} was removed from ${app.name}.${r.restarting ? ' The app is restarting without it.' : ''}` });
+      } catch (e) {
+        return sendError(res, user, 'That didn\'t work', e.message, 502);
+      }
+    }
+    // A secret (API key, token, password) typed into the app's card or the secrets page:
+    // straight to the app's settings. Any Save saves every box that has a value in it.
+    if (sp && req.method === 'POST') {
+      const app = await ownedApp(res, user, sp[1], 'manage');
+      if (!app) return;
+      const entries = {};
+      if (form.name && form.value) entries[String(form.name).trim()] = form.value;
+      for (const [k, v] of Object.entries(form)) if (k.startsWith('v_') && v) entries[k.slice(2)] = v;
+      const fromPage = Object.keys(form).some((k) => k.startsWith('v_') || k === 'new_name');
+      if (form.new_name && form.new_value) entries[String(form.new_name).trim()] = form.new_value;
+      try {
+        const r = await ops.setSecrets(app, user, entries);
+        if (fromPage) {
+          const o = await ops.secretsOverview(app).catch(() => ({ rows: [], waiting: [] }));
+          if (r.error) return send(res, 400, secretsPage({ user, app, ...o, error: r.error }));
+          return send(res, 200, secretsPage({ user, app, ...o, notice: `Saved ${r.keys.join(', ')} on ${app.name}. ${r.restarting ? 'The app is restarting with the new values.' : 'A build is running, so use Redeploy when it has finished to apply them.'}` }));
+        }
         if (r.error) return renderHome(res, user, { error: `${app.name}: ${r.error}`, status: 400 });
-        return renderHome(res, user, { notice: `${r.key} is saved on ${app.name}. ${r.restarting ? 'The app is restarting with it.' : 'A build is running, so use Redeploy when it has finished to apply it.'}` });
+        return renderHome(res, user, { notice: `${r.keys.join(", ")} ${r.keys.length > 1 ? "are" : "is"} saved on ${app.name}. ${r.restarting ? 'The app is restarting with it.' : 'A build is running, so use Redeploy when it has finished to apply it.'}` });
       } catch (e) {
         return sendError(res, user, 'That didn\'t work', e.message, 502);
       }
