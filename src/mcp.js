@@ -149,6 +149,12 @@ const TOOLS = [
     description: 'For App Factory admins. Mark a request open, answered or closed without sending anything.',
     inputSchema: obj({ id: str('The request number, e.g. "R-0012".'), status: { type: 'string', enum: ['open', 'answered', 'closed'], description: 'The new status.' } }, ['id', 'status']),
   },
+  {
+    name: 'build_android_app', title: 'Build the Android app',
+    description: 'Make (or remake) the app\'s Android app: an APK that opens the web app full screen from its own icon. Plans that include it (Pro); for the app\'s owner or an admin. The web app stays where it is, so changing its code never needs a new APK: build again only to change the name, icon or colour. The icon is the app\'s own if it serves a square PNG at /icon-512.png (add one with write_files first), else a plain tile in the colour. The build takes about 5 to 10 minutes because a build server is started for it; call get_android_app until its state is "done".',
+    inputSchema: obj({ app: APP, name: str('The name under the icon, up to 30 characters. Default: the app\'s name.'), theme_color: str('The colour of the status bar and the plain icon, as "#RRGGBB". Default: dark navy, or the colour used last time.') }, ['app']),
+  },
+  { name: 'get_android_app', title: 'Android app status', read: true, description: 'The app\'s Android app: the state of the newest build (queued, building, done or failed, with the end of the log if it failed), and the link to download the newest APK. Give the person that link to open on their Android phone.', inputSchema: obj({ app: APP }, ['app']) },
   { name: 'list_settings', title: 'List settings', read: true, description: 'The names of the app\'s settings (environment variables). Values are never shown.', inputSchema: obj({ app: APP }, ['app']) },
   {
     name: 'request_secret', title: 'Ask the owner for a secret',
@@ -177,7 +183,7 @@ When review is on, each person's changes wait on their own branch. If you act fo
 3. A clash comes back with both versions of each file. Unless the owner has told you otherwise, settle it yourself: keep both people's intent where the two can live together; where they truly can't, choose, and tell the owner what you chose and why. reject_change takes a change off the list (its commits are kept).
 4. After approve_change, call get_app until "publishing" is gone. If the new version failed its checks the previous one is put back and "error" says why.
 
-Plans: whoami and get_app show what the owner's plan allows (apps, memory, database, builds a day). When a limit stops you, say so plainly and tell the person what would lift it; don't work around it. Builds run one at a time, so a state of "queued" only means waiting.
+Android: build_android_app makes an APK that opens the app full screen (plans that include it); get_android_app gives its state and the download link.\n\nPlans: whoami and get_app show what the owner's plan allows (apps, memory, database, builds a day). When a limit stops you, say so plainly and tell the person what would lift it; don't work around it. Builds run one at a time, so a state of "queued" only means waiting.
 
 The connector acts as the signed-in person. Opening paths that skip sign-in, buying a domain name and removing an app are done by a person on the App Factory website. Everything else on an app's card can be done here: create_app takes who can open it, editors, review, shared storage and an own web address in one call.`;
 
@@ -352,7 +358,7 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
   function planSummary(l, email) {
     return {
       name: l.plan, apps: l.apps, memory_per_app_mb: l.memoryMb, cpu_per_app: l.cpus, database_per_app_mb: l.storageMb, code_per_app_mb: l.repoMb,
-      builds_a_day: l.buildsPerDay, builds_today: email ? ops.limits.buildsToday(email) : undefined, longest_build_minutes: l.buildMinutes,
+      builds_a_day: l.buildsPerDay, android_apps: l.androidBuildsPerDay === 0 ? 'not on this plan (Pro has them)' : l.androidBuildsPerDay == null ? 'yes' : `yes, ${l.androidBuildsPerDay} builds a day`, builds_today: email ? ops.limits.buildsToday(email) : undefined, longest_build_minutes: l.buildMinutes,
       requests_a_month_per_app: l.requestsPerMonth, sleeps_after_idle_minutes: l.sleepAfterMinutes, own_domain: !!l.customDomains, connectors_and_webhooks: !!l.openPaths,
       built_with_line: l.badge ? 'A small grey "Built with" line is added at the top of every page of the app. It is added by App Factory outside the app, so the code can\'t remove it; a plan without it can.' : 'none',
     };
@@ -803,6 +809,28 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
       return { app: app.slug, review_before_live: on, your_changes_go_to: await workBranch(app, user) };
     },
 
+    async build_android_app(user, { app: slug, name, theme_color: themeColor }) {
+      const app = await find(user, slug, 'manage');
+      const r = await ops.android.build(app, user, { name, themeColor });
+      if (r.error) fail(r.error);
+      return { app: app.slug, ...r.job, icon: r.icon ? `the app's own ${r.icon}` : 'a plain tile in the colour (the app serves no /icon-512.png)', next: 'A build server is being started for this build. Call get_android_app in about 5 minutes, and again until state is "done".' };
+    },
+    async get_android_app(user, { app: slug }) {
+      const app = await find(user, slug);
+      if (!ops.android.enabled()) return { app: app.slug, android_app: 'not available: Android apps aren\'t switched on here yet' };
+      const s = ops.android.status(app);
+      const why = ops.android.refusal(app);
+      return {
+        app: app.slug,
+        package_name: s.packageId,
+        name_under_icon: s.name,
+        newest_apk: s.latest ? { version: s.latest.versionCode, built: s.latest.at, size_mb: Math.round(s.latest.size / 104857.6) / 10, download: s.latest.url } : null,
+        newest_build: s.job ? { ...s.job, ...(s.waitingFor ? { waiting_for: s.waitingFor } : {}) } : null,
+        ...(why ? { cannot_build_now: why } : {}),
+        how_to_install: s.latest ? 'Open the download link on the Android phone (signed in, unless the app is public) and tap the file. The first time, Android asks to allow installs from the browser. Updates install over the old one.' : undefined,
+        note: 'The Android app opens the live web app, so changes to the web app show up without a new APK.',
+      };
+    },
     async enable_storage(user, { app: slug }) {
       const app = await find(user, slug, 'manage');
       const r = await ops.enableStorage(app, user);

@@ -30,6 +30,7 @@ import { createGuidance } from './guidance.js';
 import { createAppFetch } from './appfetch.js';
 import { createMailer } from './mailer.js';
 import { createDomains } from './domains.js';
+import { createAndroid, MAX_APK_BYTES } from './android.js';
 import { VERSION } from './version.js';
 import { isDoc, hasAccepted, TERMS_VERSION, securityTxt, legalDetails } from './legal.js';
 
@@ -60,6 +61,17 @@ async function readBody(req, limit) {
     chunks.push(c);
   }
   return Buffer.concat(chunks).toString('utf8');
+}
+
+async function readBytes(req, limit) {
+  let size = 0;
+  const chunks = [];
+  for await (const c of req) {
+    size += c.length;
+    if (size > limit) throw Object.assign(new Error('Request too large'), { status: 413 });
+    chunks.push(c);
+  }
+  return Buffer.concat(chunks);
 }
 
 function withTimeout(promise, ms) {
@@ -152,6 +164,9 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   // Own domain names, bought through Cloudflare and paid for yearly on top of the plan.
   const domains = deps.domains || createDomains({ cfg, registry, billing, gate, limits, log: deps.log || console, ...(deps.cloudflareFetch ? { fetchImpl: deps.cloudflareFetch } : {}), ...deps.domainOptions });
   billing.onDomain?.((sub) => domains.onSubscription(sub));
+  // Android apps, built on a DigitalOcean droplet that exists only while builds run.
+  const appFetch = createAppFetch({ cfg, ...(deps.appAddress ? { address: deps.appAddress } : {}), ...(deps.appFetchTimeoutMs ? { timeoutMs: deps.appFetchTimeoutMs } : {}) });
+  const android = deps.android || createAndroid({ cfg, registry, limits, gate, appFetch, log: deps.log || console, ...(deps.oceanFetch ? { fetchImpl: deps.oceanFetch } : {}), ...deps.androidOptions });
   const secure = cfg.publicUrl.startsWith('https://');
   const secret = cfg.sessionSecret;
 
@@ -264,7 +279,9 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     await limits.ready;
     const allowance = onPlan(user.email) ? { ...limits.forEmail(user.email), buildsToday: limits.buildsToday(user.email) } : null;
     const domainInfo = domains.enabled() ? { mayBuy: (a) => domains.mayBuy(a, user), current: (a) => domains.current(a), search: domainSearch } : null;
-    send(res, status, homePage({ myTickets: tickets.list({ status: 'all', email: user.email, limit: 10 }), domainInfo, isOver: (a) => billing.enabled() && limits.overRequests(a), refCode: cfg.publicApps ? refCodeOf(user.email) : '', limitsOf: (a) => limits.forApp(a), allowance, upsell, user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo, plan, readOnly }));
+    await android.ready;
+    const androidInfo = android.enabled() ? { status: (a) => android.status(a), refusal: (a) => android.refusal(a) } : null;
+    send(res, status, homePage({ androidInfo, myTickets: tickets.list({ status: 'all', email: user.email, limit: 10 }), domainInfo, isOver: (a) => billing.enabled() && limits.overRequests(a), refCode: cfg.publicApps ? refCodeOf(user.email) : '', limitsOf: (a) => limits.forApp(a), allowance, upsell, user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo, plan, readOnly }));
   }
 
   // The actions behind the website's buttons, shared with the connector (src/mcp.js).
@@ -307,7 +324,9 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       const gateReady = await gate.proxyFolderReady();
       const storage = await databases.status().catch((e) => ({ ok: false, error: e.message }));
       const dom = await domains.status().catch((e) => ({ on: true, error: e.message }));
+      const droid = await android.overview().catch((e) => ({ on: true, error: e.message }));
       return {
+        android_builds: !droid.on ? `off: ${droid.why}` : droid,
         missing_settings: missingSettings(cfg),
         sign_in_gate: gateReady === true ? 'connected' : String(gateReady),
         shared_storage: storage.ok ? 'connected' : (storage.error || storage.reason || 'not set up'),
@@ -405,6 +424,13 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       return { key, restarting: set.includes(key) && !r.error };
     },
     limits,
+    // Android apps (src/android.js): for the app's owner or an admin, on a plan with them.
+    android: {
+      enabled: () => android.enabled(),
+      build: (app, user, opts) => android.request(app, user, opts),
+      status: (app) => android.status(app),
+      refusal: (app) => android.refusal(app),
+    },
     wake: (app) => { service.wake(app).catch(() => {}); },
     async setAccess(app, user, mode, emailsText) {
       const parsed = parseAccess(String(mode || ''), emailsText, cfg);
@@ -499,7 +525,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       return { app };
     },
   };
-  const connector = createConnector({ cfg, registry, github, coolify, provisioner, review, editors, databases, guidance, appFetch: createAppFetch({ cfg, ...(deps.appAddress ? { address: deps.appAddress } : {}), ...(deps.appFetchTimeoutMs ? { timeoutMs: deps.appFetchTimeoutMs } : {}) }), ops, canSee, canPublish, log: deps.log || console });
+  const connector = createConnector({ cfg, registry, github, coolify, provisioner, review, editors, databases, guidance, appFetch, ops, canSee, canPublish, log: deps.log || console });
 
   async function createAppHandler(req, res, user, form) {
     const r = await tryCreate(user, form);
@@ -636,6 +662,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       checks.membersError = e.message;
     }
     checks.domains = await domains.status().catch((e) => ({ on: true, error: e.message }));
+    checks.android = await android.overview().catch((e) => ({ on: true, error: e.message }));
     if (cfg.requireTerms) {
       const users = Object.values(await registry.allUsers());
       checks.legal = { version: TERMS_VERSION, missing: legalDetails(cfg).missing, accepted: users.filter(hasAccepted).length, people: users.length };
@@ -682,8 +709,51 @@ export function createApp(cfg = loadConfig(), deps = {}) {
 
     // A page of an app whose plan shows the "Built with" line: the proxy sends those
     // here (see badge.js and the gate's second route). Fetched from the app, line added.
+    // Android asks an app's own address for this file, to check that the Android app
+    // belongs to it (the proxy sends only this path here; see the gate's asset route).
+    if (p === '/.well-known/assetlinks.json' && req.method === 'GET') {
+      const links = android.assetLinks(await badge.appFor(req.headers.host));
+      res.writeHead(links ? 200 : 404, { 'content-type': 'application/json', 'cache-control': 'public, max-age=300', 'x-content-type-options': 'nosniff' });
+      return res.end(JSON.stringify(links || []));
+    }
+
     const pageOf = await badge.appFor(req.headers.host);
     if (pageOf) return badge.proxy(req, res, pageOf);
+
+    // The Android build server (android/worker.py) fetches builds and sends APKs back
+    // here. It has no session: it proves itself with the token its droplet was made with.
+    if (p.startsWith('/android/worker/')) {
+      await android.ready;
+      const answer = (status, body) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(body === undefined ? '' : JSON.stringify(body)); };
+      const token = /^Bearer (.+)$/.exec(String(req.headers.authorization || ''))?.[1];
+      if (!android.enabled() || !android.worker.ok(token)) return answer(401, { error: 'This build server has been retired.' });
+      try {
+        if (p === '/android/worker/note' && req.method === 'POST') { await android.worker.note(await readBody(req, 8 * 1024)); return answer(200, {}); }
+        if (p === '/android/worker/next' && req.method === 'GET') { const job = await android.worker.next(); return job ? answer(200, job) : answer(204); }
+        const wj = p.match(/^\/android\/worker\/jobs\/(A-\d{4,9})\/(apk|done)$/);
+        if (wj && req.method === 'POST') {
+          const r = wj[2] === 'apk' ? await android.worker.apk(wj[1], await readBytes(req, MAX_APK_BYTES)) : await android.worker.done(wj[1], JSON.parse(await readBody(req, 64 * 1024)));
+          return r.error ? answer(404, r) : answer(200, {});
+        }
+      } catch (e) {
+        return answer(e.status || 400, { error: e.status ? e.message : 'Bad request' });
+      }
+      return answer(404, { error: 'Not found' });
+    }
+
+    // An app's Android app (APK). Whoever can open the app can download it: anyone for a
+    // public app, otherwise people who are signed in and allowed to open it.
+    const dl = p.match(/^\/android\/([a-z0-9-]+)\/[a-z0-9-]+\.apk$/);
+    if (dl && req.method === 'GET') {
+      const app = await registry.get(dl[1]);
+      const who = currentUser(req);
+      const isPublic = app?.access?.mode === 'public' && cfg.publicApps;
+      if (app && !isPublic && !who) return redirect(res, `/auth/login?next=${encodeURIComponent(p)}`);
+      const bytes = app && (isPublic || (who && !who.guest && (canSee(app, who) || canOpen(app, who.email)))) ? await android.apk(app) : null;
+      if (!bytes) return sendError(res, who, 'Not found', 'There is no Android app here.', 404);
+      res.writeHead(200, { 'content-type': 'application/vnd.android.package-archive', 'content-length': bytes.length, 'content-disposition': `attachment; filename="${app.slug}.apk"`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+      return res.end(bytes);
+    }
 
     // Which version is running: for checking a deploy from outside. No secrets in it.
     if (p === '/version' && req.method === 'GET') {
@@ -1089,6 +1159,16 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       return redirect(res, `/#app-${app.slug}`);
     }
 
+    // Build (or rebuild) the app's Android app.
+    const an = p.match(/^\/apps\/([a-z0-9-]+)\/android$/);
+    if (an && req.method === 'POST') {
+      const app = await ownedApp(res, user, an[1], 'manage');
+      if (!app) return;
+      const r = await ops.android.build(app, user, { name: form.name, themeColor: form.color });
+      if (r.error) return renderHome(res, user, { error: r.error, status: 400 });
+      return renderHome(res, user, { notice: `${app.name}: the Android app is being built (${r.job.build}). It takes about 5 to 10 minutes: a build server is started for it, then deleted. Refresh this page to see when it's ready.` });
+    }
+
     // Who can open the app: everyone at eWATER, chosen people, or only the owner.
     const ac = p.match(/^\/apps\/([a-z0-9-]+)\/access$/);
     if (ac && req.method === 'POST') {
@@ -1226,6 +1306,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
           }
           await gate.removeRoute(slug);
           await domains.release(app);
+          await android.remove(slug).catch(() => {});
           // The repo is deleted for good. If GitHub refuses, the app stays listed with the error,
           // and removing it again picks up from here.
           if (app.repo) await github.deleteRepo(cfg.githubOwner, app.repo);
@@ -1322,6 +1403,9 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     // Domain names still being registered (a restart, or a slow registry): keep at them.
     domains.sweep().catch((e) => (deps.log || console).error?.(`[domains] ${e.message}`));
     setInterval(() => domains.sweep().catch(() => {}), 2 * 60 * 1000).unref();
+    // The Android build server: started when a build waits, deleted when none does.
+    android.tick();
+    setInterval(() => android.tick(), 20 * 1000).unref();
     // People who connected GitHub before App Factory added members: invite them now.
     editors.syncMembers().catch((e) => (deps.log || console).error?.(`[editors] ${e.message}`));
   };
@@ -1330,6 +1414,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   server.billing = billing;
   server.registry = registry;
   server.connector = connector;
+  server.android = android;
   return server;
 }
 

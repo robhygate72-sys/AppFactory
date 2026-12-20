@@ -21,6 +21,7 @@ export const FIELDS = [
   { key: 'storageMb', label: 'Database per app', kind: 'int', min: 1, max: 1000000, unit: 'MB', help: 'Over this, the app\'s database becomes read-only until it is back under.' },
   { key: 'repoMb', label: 'Code per app', kind: 'int', min: 1, max: 100000, unit: 'MB', help: 'Over this, the connector refuses further saves until files are removed.' },
   { key: 'buildsPerDay', label: 'Builds a day', kind: 'int', min: 1, max: 100000, unit: '', help: 'Builds and saves that App Factory starts for one customer in a day.' },
+  { key: 'androidBuildsPerDay', label: 'Android builds a day', kind: 'int', min: 0, max: 1000, unit: '', help: 'Android apps (APKs) one customer may build in a day. 0: the plan has no Android apps.' },
   { key: 'buildMinutes', label: 'Longest build', kind: 'int', min: 2, max: 120, unit: 'minutes', help: 'A build still running after this is stopped.' },
   { key: 'editorsPerApp', label: 'Editors per app', kind: 'int', min: 0, max: 1000, unit: '', help: 'People the owner can add to change an app.' },
   { key: 'viewersPerApp', label: 'Selected people per app', kind: 'int', min: 0, max: 100, unit: '', help: 'Addresses under "Who can open it: selected people".' },
@@ -39,9 +40,9 @@ export const FIELDS = [
 export const BUILTIN = {
   // The free month: deliberately tight. One small app that sleeps quickly, a tiny
   // database, few builds, nobody else can edit it, and no connectors or own domain.
-  trial: { apps: 1, memoryMb: 192, cpus: 0.25, storageMb: 20, repoMb: 10, buildsPerDay: 5, buildMinutes: 5, editorsPerApp: 0, viewersPerApp: 3, priority: 0, badge: true, publicApps: true, customDomains: false, openPaths: false, requestsPerMonth: 5000, sleepAfterMinutes: 15, connectorCallsPerMinute: 20, logLines: 50, supportHours: 72 },
-  starter: { apps: 2, memoryMb: 256, cpus: 0.5, storageMb: 250, repoMb: 50, buildsPerDay: 20, buildMinutes: 10, editorsPerApp: 1, viewersPerApp: 10, priority: 1, badge: true, publicApps: true, customDomains: false, openPaths: false, requestsPerMonth: 200000, sleepAfterMinutes: 60, connectorCallsPerMinute: 60, logLines: 100, supportHours: 72 },
-  pro: { apps: 5, memoryMb: 512, cpus: 1, storageMb: 2000, repoMb: 200, buildsPerDay: 60, buildMinutes: 20, editorsPerApp: 5, viewersPerApp: 100, priority: 2, badge: false, publicApps: true, customDomains: true, openPaths: true, requestsPerMonth: 2000000, sleepAfterMinutes: null, connectorCallsPerMinute: 120, logLines: 500, supportHours: 24 },
+  trial: { apps: 1, memoryMb: 192, cpus: 0.25, storageMb: 20, repoMb: 10, buildsPerDay: 5, androidBuildsPerDay: 0, buildMinutes: 5, editorsPerApp: 0, viewersPerApp: 3, priority: 0, badge: true, publicApps: true, customDomains: false, openPaths: false, requestsPerMonth: 5000, sleepAfterMinutes: 15, connectorCallsPerMinute: 20, logLines: 50, supportHours: 72 },
+  starter: { apps: 2, memoryMb: 256, cpus: 0.5, storageMb: 250, repoMb: 50, buildsPerDay: 20, androidBuildsPerDay: 0, buildMinutes: 10, editorsPerApp: 1, viewersPerApp: 10, priority: 1, badge: true, publicApps: true, customDomains: false, openPaths: false, requestsPerMonth: 200000, sleepAfterMinutes: 60, connectorCallsPerMinute: 60, logLines: 100, supportHours: 72 },
+  pro: { apps: 5, memoryMb: 512, cpus: 1, storageMb: 2000, repoMb: 200, buildsPerDay: 60, androidBuildsPerDay: 5, buildMinutes: 20, editorsPerApp: 5, viewersPerApp: 100, priority: 2, badge: false, publicApps: true, customDomains: true, openPaths: true, requestsPerMonth: 2000000, sleepAfterMinutes: null, connectorCallsPerMinute: 120, logLines: 500, supportHours: 24 },
 };
 // A plan in PLANS with any other name: Pro's allowances, and the app count from PLANS.
 const GENERIC = { ...BUILTIN.pro, apps: null };

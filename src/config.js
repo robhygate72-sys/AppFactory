@@ -151,6 +151,24 @@ export function loadConfig(env = process.env) {
     domainMarkupPercent: Number(env.DOMAIN_MARKUP_PERCENT) >= 0 && env.DOMAIN_MARKUP_PERCENT !== undefined && env.DOMAIN_MARKUP_PERCENT !== '' ? Number(env.DOMAIN_MARKUP_PERCENT) : 20,
     // Names that cost Cloudflare more than this a year (in dollars) aren't offered.
     domainMaxUsd: Number(env.DOMAIN_MAX_USD) > 0 ? Number(env.DOMAIN_MAX_USD) : 60,
+    // Android apps (src/android.js): built on a DigitalOcean droplet that App Factory
+    // creates when a build is asked for and deletes when none is waiting. Off unless the
+    // token is set. Who may build follows the plan limits (Android builds a day; Pro).
+    digitalOceanToken: env.DIGITALOCEAN_TOKEN || '',
+    digitalOceanApiUrl: (env.DIGITALOCEAN_API_URL || 'https://api.digitalocean.com/v2').replace(/\/$/, ''),
+    androidRegion: /^[a-z]{3}\d$/.test(env.ANDROID_DROPLET_REGION || '') ? env.ANDROID_DROPLET_REGION : 'ams3',
+    androidSize: /^[a-z0-9-]{3,40}$/.test(env.ANDROID_DROPLET_SIZE || '') ? env.ANDROID_DROPLET_SIZE : 's-2vcpu-4gb',
+    // A plain Ubuntu image, or the id of a snapshot with Docker and the SDK image already
+    // on it (which starts faster).
+    androidDropletImage: /^[a-z0-9.-]{3,60}$/.test(env.ANDROID_DROPLET_IMAGE || '') ? env.ANDROID_DROPLET_IMAGE : 'ubuntu-24-04-x64',
+    androidSdkImage: /^[a-z0-9][a-z0-9./:_-]{2,150}$/.test(env.ANDROID_SDK_IMAGE || '') ? env.ANDROID_SDK_IMAGE : 'ghcr.io/cirruslabs/android-sdk:35',
+    androidGradleVersion: /^\d+(\.\d+){1,2}$/.test(env.ANDROID_GRADLE_VERSION || '') ? env.ANDROID_GRADLE_VERSION : '8.10.2',
+    // Minutes with no build waiting before the build server is deleted.
+    androidIdleMinutes: Math.max(0, Math.min(120, Number(env.ANDROID_IDLE_MINUTES ?? 5) || 0)),
+    // The start of every app's Android package name: "build.appfactory" gives build.appfactory.my_app.
+    androidPackagePrefix: /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/.test(env.ANDROID_PACKAGE_PREFIX || '') ? env.ANDROID_PACKAGE_PREFIX : 'build.appfactory',
+    // The tag on the build server, by which App Factory finds and deletes it.
+    androidTag: /^[a-z0-9:_-]{3,60}$/i.test(env.ANDROID_DROPLET_TAG || '') ? env.ANDROID_DROPLET_TAG : 'appfactory-android',
     // The server's public IPv4 address, where a bought domain is pointed. Empty: the
     // address PUBLIC_URL resolves to.
     serverIp: /^\d{1,3}(\.\d{1,3}){3}$/.test(env.SERVER_IP || '') ? env.SERVER_IP : '',

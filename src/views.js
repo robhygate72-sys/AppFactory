@@ -11,6 +11,8 @@ let ICON = '';
 let HEADER_BRAND = 'eWATER';
 // Links to the Terms and policies in every footer, where App Factory asks people to agree to them.
 let LEGAL = false;
+// Android apps are on offer (DIGITALOCEAN_TOKEN is set): the plans mention them.
+let ANDROID = false;
 // The "Get help" button on every page needs the settings (for the connector's address).
 let HELP_CFG = null;
 export function setBrand(cfg) {
@@ -23,6 +25,7 @@ export function setBrand(cfg) {
   ACCOUNT = accountPhrase(cfg);
   PUBLIC_APPS = !!cfg.publicApps;
   LEGAL = !!cfg.requireTerms;
+  ANDROID = !!cfg.digitalOceanToken;
 }
 
 const legalLinks = () => (LEGAL ? DOCS.map(([slug, title]) => `<a href="/${slug}">${esc(title)}</a>`).join(' · ') : '');
@@ -472,6 +475,32 @@ ${storageReady
   : '<p class="meta" style="margin:0">Not available yet: an admin has to connect a database server to App Factory first.</p>'}</details>`;
 }
 
+// The app as an Android app (an APK), on plans that include it.
+function androidSection(app, { user, cfg, planLimits, androidInfo }) {
+  if (!androidInfo) return '';
+  const s = androidInfo.status(app);
+  const onPlan = !planLimits || planLimits.androidBuildsPerDay !== 0;
+  const csrf = `<input type="hidden" name="csrf" value="${esc(user.csrf)}">`;
+  const state = s.active ? 'building' : s.latest ? `version ${esc(s.latest.versionCode)}` : onPlan ? 'none yet' : 'Pro';
+  if (!onPlan && !s.latest) {
+    return `<details>${sum('Android app', state)}
+<p class="meta" style="margin-top:10px;margin-bottom:0">Pro can turn this app into an Android app: an APK people install, with its own icon, that opens the app full screen. <a href="/plans">See Pro</a></p></details>`;
+  }
+  const why = androidInfo.refusal(app);
+  const get = s.latest ? `<p style="margin:10px 0 6px"><a class="btn ghost" href="${esc(s.latest.url)}">Download the APK</a></p>
+<p class="meta" style="margin:0 0 8px">Version ${esc(s.latest.versionCode)}, built ${when(s.latest.at)}, ${esc(mb(s.latest.size))}. To install it, open this link on an Android phone: <code>${esc(s.latest.url)}</code> ${accessModeOf(app) === 'public' ? '(anyone can)' : '(people who can open the app, signed in)'}. The first time, Android asks to allow installs from the browser.</p>` : '';
+  const progressNote = s.active ? `<div class="note" style="margin-top:10px">Build ${esc(s.job.build)} is ${s.job.state === 'queued' ? `waiting for ${esc(s.waitingFor || 'its turn')}` : 'running'}. It takes about 5 to 10 minutes. Refresh this page to check.</div>` : '';
+  const failed = !s.active && s.job?.state === 'failed' ? `<div class="err" style="margin-top:10px">Build ${esc(s.job.build)} failed: ${esc(s.job.error || 'see the log')}${s.job.log ? `<details><summary>End of the log</summary><pre style="white-space:pre-wrap;font-size:12px;max-height:240px;overflow:auto">${esc(s.job.log.slice(-3000))}</pre></details>` : ''}</div>` : '';
+  const form = s.active ? '' : why
+    ? `<p class="meta" style="margin:8px 0 0">${esc(why.replace(/^./, (c) => c.toUpperCase()))}.</p>`
+    : `<form method="post" action="/apps/${esc(app.slug)}/android" style="margin-top:10px">${csrf}
+<label class="meta">Name under the icon <input name="name" maxlength="30" value="${esc(s.name || app.name)}"></label>
+<label class="meta">Colour <input name="color" type="color" value="${esc((s.themeColor || '#0E1A2B').toLowerCase())}"></label>
+<button class="ghost">${s.latest ? 'Build it again' : 'Build the Android app'}</button></form>
+<p class="meta" style="margin:6px 0 0">${s.latest ? 'Only needed to change the name, icon or colour: the Android app always shows the live web app.' : 'Makes an APK people install: its own icon, and the app full screen.'} For its own icon, ask your AI to add a square <code>icon-512.png</code> to the app first.</p>`;
+  return `<details${s.active ? ' open' : ''}>${sum('Android app', state)}${progressNote}${failed}${get}${form}</details>`;
+}
+
 // Paths of the app that skip sign-in, for callers that can't sign in.
 function openSection(app, { user, canManage }) {
   const o = app.open?.paths?.length ? app.open : null;
@@ -554,7 +583,7 @@ export function chatLink(app, cfg) {
   return `https://claude.ai/new?q=${encodeURIComponent(connectorPrompt(app, { cfg }))}`;
 }
 
-function appCard(app, { user, cfg, live, perms, review, profile, storageReady, connected = false, refCode, limitsOf, isOver, domainInfo = null, readOnly = false }) {
+function appCard(app, { user, cfg, live, perms, review, profile, storageReady, connected = false, refCode, limitsOf, isOver, domainInfo = null, androidInfo = null, readOnly = false }) {
   const canManage = perms ? perms.canManage(app) : user.isAdmin || app.createdBy === user.email;
   const canEdit = perms ? perms.canEdit(app) : canManage;
   const linked = !!(profile?.verified && profile.githubUser);
@@ -594,6 +623,7 @@ function appCard(app, { user, cfg, live, perms, review, profile, storageReady, c
     set ? storageSection(app, { user, canManage, storageReady }) : '',
     set && (!lim || lim.openPaths) ? openSection(app, { user, canManage }) : '',
     set && canManage && PUBLIC_APPS ? domainSection(app, { user, lim, domainInfo }) : '',
+    set && canManage ? androidSection(app, { user, cfg, planLimits, androidInfo }) : '',
     user.isAdmin ? removeSection(app, { user }) : '',
   ].join('');
   return `<details class="card app" id="app-${esc(app.slug)}" data-search="${esc(search)}"${busy || domainInfo?.search?.slug === app.slug ? ' open' : ''}>
@@ -687,13 +717,13 @@ export function connectPage({ user, cfg, request, q }) {
   });
 }
 
-export function homePage({ user, cfg, apps, live, error, notice, form = {}, missing = [], profile = {}, waiting = [], perms, reviews = {}, storageReady = false, connector = null, plan = null, upsell = null, refCode = '', limitsOf = null, allowance = null, isOver = null, domainInfo = null, myTickets = [], readOnly = false }) {
+export function homePage({ user, cfg, apps, live, error, notice, form = {}, missing = [], profile = {}, waiting = [], perms, reviews = {}, storageReady = false, connector = null, plan = null, upsell = null, refCode = '', limitsOf = null, allowance = null, isOver = null, domainInfo = null, androidInfo = null, myTickets = [], readOnly = false }) {
   const busy = apps.some((a) => ['queued', 'provisioning', 'building', 'checking'].includes(a.status));
   const mine = apps.filter((a) => a.createdBy === user.email);
   const editing = apps.filter((a) => a.createdBy !== user.email && (a.editors || []).some((e) => e.email === user.email));
   const others = apps.filter((a) => a.createdBy !== user.email && !editing.includes(a));
   const connected = !!connector?.connections?.length;
-  const card = (a) => appCard(a, { user, cfg, live: live[a.slug], perms, review: reviews[a.slug], profile, storageReady, connected, refCode, limitsOf, isOver, domainInfo, readOnly });
+  const card = (a) => appCard(a, { user, cfg, live: live[a.slug], perms, review: reviews[a.slug], profile, storageReady, connected, refCode, limitsOf, isOver, domainInfo, androidInfo, readOnly });
   const mayCreate = cfg.githubOptional || (profile.verified && profile.githubUser) || user.isAdmin;
   const planName = plan?.id ? plan.id.charAt(0).toUpperCase() + plan.id.slice(1) : '';
   return layout({
@@ -842,6 +872,14 @@ ${sources.map(src).join('') || '<p class="meta">No template repos yet.</p>'}
 }
 
 // Own domain names: whether buying is on, how they're priced, and any that need a hand.
+function androidRow(a) {
+  if (!a?.on) return `<span class="meta">Off: ${esc(a?.why || 'not set up')}. Set it to a DigitalOcean API token that can create and delete droplets.</span>`;
+  if (a.error) return `<span class="err">${esc(a.error)}</span>`;
+  const server = a.server ? `A build server is running (droplet <code>${esc(a.server.id ?? '?')}</code>, since ${when(a.server.created)}; last heard: ${esc(a.server.note || 'nothing yet')}).` : 'No build server is running, so nothing is being paid for.';
+  const builds = (a.builds || []).map((b) => `<div><code>${esc(b.build)}</code> ${esc(b.app)}: ${esc(b.state)}${b.error ? ` — ${esc(b.error)}` : ''}</div>`).join('');
+  return `On. Builds run on a <code>${esc(a.size)}</code> droplet in <code>${esc(a.region)}</code>, deleted after ${esc(a.deleted_after_idle_minutes)} minutes with nothing to build. ${server}${builds}`;
+}
+
 function domainsRow(d) {
   if (!d?.on) return `<span class="meta">Off${d?.why ? `: ${esc(d.why)}` : ''}.</span>`;
   const head = d.error
@@ -930,6 +968,7 @@ ${row('App protection', (checks.protection || []).length ? checks.protection.map
   }).join('') : '<span class="meta">No apps yet.</span>')}
 ${row('Shared storage', storageRow(checks.storage))}
 ${row('Domain names', domainsRow(checks.domains))}
+${row('Android apps', androidRow(checks.android))}
 ${checks.legal ? row('Terms', `Version <code>${esc(checks.legal.version)}</code>: ${esc(checks.legal.accepted)} of ${esc(checks.legal.people)} people have agreed. ${checks.legal.missing.length ? `<span class="meta">Not set yet: ${checks.legal.missing.map(esc).join(', ')}.</span>` : 'All of HyTech\'s details are filled in.'} <a href="/terms">Read them</a>`) : ''}
 ${row('Version', `<code>${esc(VERSION)}</code> (version number, then the commit that is running)`)}
 ${cfg.allowedDomains.length ? row('Allowed Google domains', cfg.allowedDomains.map(esc).join(', ')) : ''}
@@ -974,7 +1013,7 @@ function planCards(plans, { action, chosen, cta = 'Choose' }) {
 <h3>${esc(planName(p))}</h3>
 ${p.description ? `<p class="plan-desc">${esc(p.description)}</p>` : ''}
 <div class="price">${money(p) ? `${esc(money(p))}<small>${esc(per(p))}</small>` : '<small>Price shown at checkout</small>'}</div>
-<ul><li>Up to <b>${esc(p.maxApps)}</b> app${p.maxApps === 1 ? '' : 's'}</li>${p.limits ? `<li><b>${esc(size(p.limits.memoryMb))}</b> memory${p.limits.cpus ? ` and ${esc(p.limits.cpus)} CPU` : ''} for each app</li><li><b>${esc(size(p.limits.storageMb))}</b> database for each app</li>${p.limits.buildsPerDay != null ? `<li>${esc(p.limits.buildsPerDay)} builds a day${p.limits.priority > 0 && p.limits.priority === top ? ', first in the build queue' : ''}</li>` : ''}<li>${p.limits.badge ? `A small grey "Built with ${esc(BRAND)}" line at the top of your apps` : '<b>No "Built with" line</b> on your apps'}</li>${p.limits.requestsPerMonth != null ? `<li>${esc(p.limits.requestsPerMonth.toLocaleString('en-GB'))} requests a month for each app</li>` : ''}<li>${p.limits.sleepAfterMinutes != null ? `Apps sleep after ${esc(p.limits.sleepAfterMinutes)} minutes with no visitors, and wake on the next visit` : '<b>Always on</b>: apps never sleep'}</li>${p.limits.customDomains ? '<li><b>Your own domain</b> for each app</li>' : ''}${p.limits.openPaths ? '<li>Connectors and webhooks</li>' : ''}${p.limits.supportHours != null ? `<li>Support replies within ${p.limits.supportHours % 24 === 0 ? `${esc(p.limits.supportHours / 24)} day${p.limits.supportHours === 24 ? '' : 's'}` : `${esc(p.limits.supportHours)} hours`}</li>` : ''}` : ''}<li>Own web address with HTTPS</li><li>Sign-in built in, or public</li><li>Private code repo for each app</li><li>Build with Claude or ChatGPT (OpenAI), through an MCP connector</li></ul>
+<ul><li>Up to <b>${esc(p.maxApps)}</b> app${p.maxApps === 1 ? '' : 's'}</li>${p.limits ? `<li><b>${esc(size(p.limits.memoryMb))}</b> memory${p.limits.cpus ? ` and ${esc(p.limits.cpus)} CPU` : ''} for each app</li><li><b>${esc(size(p.limits.storageMb))}</b> database for each app</li>${p.limits.buildsPerDay != null ? `<li>${esc(p.limits.buildsPerDay)} builds a day${p.limits.priority > 0 && p.limits.priority === top ? ', first in the build queue' : ''}</li>` : ''}<li>${p.limits.badge ? `A small grey "Built with ${esc(BRAND)}" line at the top of your apps` : '<b>No "Built with" line</b> on your apps'}</li>${p.limits.requestsPerMonth != null ? `<li>${esc(p.limits.requestsPerMonth.toLocaleString('en-GB'))} requests a month for each app</li>` : ''}<li>${p.limits.sleepAfterMinutes != null ? `Apps sleep after ${esc(p.limits.sleepAfterMinutes)} minutes with no visitors, and wake on the next visit` : '<b>Always on</b>: apps never sleep'}</li>${p.limits.customDomains ? '<li><b>Your own domain</b> for each app</li>' : ''}${ANDROID && p.limits.androidBuildsPerDay !== 0 ? '<li><b>Android app</b> (APK) of each app</li>' : ''}${p.limits.openPaths ? '<li>Connectors and webhooks</li>' : ''}${p.limits.supportHours != null ? `<li>Support replies within ${p.limits.supportHours % 24 === 0 ? `${esc(p.limits.supportHours / 24)} day${p.limits.supportHours === 24 ? '' : 's'}` : `${esc(p.limits.supportHours)} hours`}</li>` : ''}` : ''}<li>Own web address with HTTPS</li><li>Sign-in built in, or public</li><li>Private code repo for each app</li><li>Build with Claude or ChatGPT (OpenAI), through an MCP connector</li></ul>
 <a class="btn${featured ? '' : ' ghost'}" href="${esc(action(p))}">${esc(cta)} ${esc(planName(p))}</a></div>`;
   }).join('');
 }

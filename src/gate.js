@@ -327,6 +327,10 @@ export function createGate({ cfg, registry, log = console, wantsBadge = () => fa
   // never contain "--", so this can't be mistaken for another app's route file.
   const badgeFile = (slug) => path.join(dir, `af--b-${slug}.yml`);
 
+  // The route that answers /.well-known/assetlinks.json for an app with an Android app
+  // (see android.js): Android reads it, with no sign-in, to show the app full screen.
+  const assetFile = (slug) => path.join(dir, `af--a-${slug}.yml`);
+
   async function writeAtomic(file, text) {
     const tmp = path.join(dir, `.${path.basename(file)}.${process.pid}.tmp`);
     await fs.writeFile(tmp, text);
@@ -409,6 +413,28 @@ http:
 `;
   }
 
+  function assetYaml(app) {
+    const n = `afa-${app.slug}`;
+    return `# Written by App Factory for ${app.slug}. Do not edit; it is rewritten automatically.
+# Android asks the app's address for this one file, to check the Android app belongs to it.
+http:
+  routers:
+    ${n}:
+      rule: "${hostRule(app)} && Path(\`/.well-known/assetlinks.json\`)"
+      priority: 20000
+      entryPoints:
+        - https
+      service: ${n}
+      tls:
+        certResolver: letsencrypt
+  services:
+    ${n}:
+      loadBalancer:
+        servers:
+          - url: "${verifyBaseOf()}"
+`;
+  }
+
   return {
     verify,
     loginRedirect,
@@ -421,10 +447,13 @@ http:
       await writeAtomic(routeFile(app.slug), routeYaml(app));
       if (wantsBadge(app)) await writeAtomic(badgeFile(app.slug), badgeYaml(app));
       else await fs.rm(badgeFile(app.slug), { force: true });
+      if (app.android?.fingerprint) await writeAtomic(assetFile(app.slug), assetYaml(app));
+      else await fs.rm(assetFile(app.slug), { force: true });
     },
     async removeRoute(slug) {
       await fs.rm(routeFile(slug), { force: true });
       await fs.rm(badgeFile(slug), { force: true });
+      await fs.rm(assetFile(slug), { force: true });
     },
     async badgeRouteExists(slug) {
       try { await fs.access(badgeFile(slug)); return true; } catch { return false; }
