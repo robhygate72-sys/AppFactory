@@ -54,7 +54,7 @@ test('a signing key is a PKCS12 keystore with a SHA-256 fingerprint', async () =
   assert.ok(Buffer.from(k.p12, 'base64').length > 1500);
 });
 
-async function setup(t, { env = {}, createFails = false } = {}) {
+async function setup(t, { env = {}, createFails = false, repoFiles = null } = {}) {
   const { createApp } = await import('../src/server.js');
   // A stand-in for Stripe: only the plans' prices are asked for.
   const stripeFetch = async (url) => (new URL(url).pathname.startsWith('/v1/prices/') ? { ok: true, json: async () => ({ unit_amount: 3500, currency: 'gbp', recurring: { interval: 'month' }, product: { name: 'Pro' } }) } : { ok: false, json: async () => ({ error: { message: 'unexpected' } }) });
@@ -86,10 +86,10 @@ async function setup(t, { env = {}, createFails = false } = {}) {
     PUBLIC_URL: 'https://factory.apps.example.com', SESSION_SECRET: 'a'.repeat(40), APPS_DOMAIN: 'apps.example.com', DATA_DIR: dir, TRAEFIK_DYNAMIC_DIR: traefik,
     ADMIN_EMAILS: 'rob@gmail.com', ALLOWED_EMAILS: 'rob@gmail.com', PUBLIC_APPS: 'true',
     STRIPE_SECRET_KEY: 'sk_test', STRIPE_WEBHOOK_SECRET: 'whsec_test', PLANS: 'starter=price_A1:2,pro=price_B2:5',
-    DIGITALOCEAN_TOKEN: 'do_token', ANDROID_IDLE_MINUTES: '5', ...env,
+    DIGITALOCEAN_TOKEN: 'do_token', ANDROID_IDLE_MINUTES: '5', GITHUB_OWNER: 'AppFactoryApps', ...env,
   });
   const sub = (id, plan) => ({ id, customer: `cus_${id}`, status: 'active', plan, priceId: plan === 'pro' ? 'price_B2' : 'price_A1' });
-  const mk = (slug, owner, mode = 'owner') => ({ slug, name: slug === 'bakery' ? 'Pat\'s Bakery' : slug, url: `https://${slug}.apps.example.com`, createdBy: owner, createdAt: '2026-12-01T00:00:00.000Z', status: 'ready', coolifyUuid: `uuid-${slug}`, steps: { repo: true, gated: true }, access: { mode, emails: [] }, repoUrl: 'https://github.com/x/y' });
+  const mk = (slug, owner, mode = 'owner') => ({ slug, name: slug === 'bakery' ? 'Pat\'s Bakery' : slug, url: `https://${slug}.apps.example.com`, createdBy: owner, createdAt: '2026-12-01T00:00:00.000Z', status: 'ready', coolifyUuid: `uuid-${slug}`, steps: { repo: true, gated: true }, access: { mode, emails: [] }, repo: slug, repoUrl: 'https://github.com/x/y' });
   await fs.writeFile(path.join(dir, 'apps.json'), JSON.stringify({
     apps: { bakery: mk('bakery', 'pat@outlook.com'), blog: mk('blog', 'sam@outlook.com'), game: mk('game', 'pat@outlook.com', 'public') },
     users: { 'pat@outlook.com': { subscription: sub('sub_pat', 'pro'), terms: { version: TERMS_VERSION } }, 'sam@outlook.com': { subscription: sub('sub_sam', 'starter'), terms: { version: TERMS_VERSION } }, 'rob@gmail.com': { terms: { version: TERMS_VERSION } } },
@@ -100,7 +100,13 @@ async function setup(t, { env = {}, createFails = false } = {}) {
   // The app serves no icon of its own unless a test says so.
   const icons = new Map();
   const srv = createApp(cfg, {
-    log: quiet, stripeFetch, oceanFetch, coolify: { getApp: async () => ({ status: 'running:healthy' }) },
+    log: quiet, stripeFetch, oceanFetch,
+    ...(repoFiles ? { github: {
+      getRepo: async () => null,
+      listTree: async () => ({ files: Object.entries(repoFiles).map(([p, c]) => ({ path: p, size: Buffer.byteLength(c), sha: 'x' })), truncated: false }),
+      readFile: async (o, n, b, f) => (repoFiles[f] != null ? { bytes: Buffer.from(repoFiles[f]), size: 1, sha: 'x' } : null),
+    } } : {}),
+    coolify: { getApp: async () => ({ status: 'running:healthy' }) },
     androidOptions: { keygen, now: () => clock, workerSource: 'print("worker")', appFetch: async (app, user, p) => (icons.has(`${app.slug}${p}`) ? { status: 200, kind: 'image', type: 'image/png', bytes: icons.get(`${app.slug}${p}`) } : { status: 404, kind: 'other' }) },
   });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -321,4 +327,109 @@ test('the connector builds an Android app and reports where to download it', asy
   // Starter's AI is told it is part of Pro.
   const sam = await s.srv.connector.callTool({ email: 'sam@outlook.com', name: 'Sam' }, 'build_android_app', { app: 'blog' });
   assert.match(sam.content[0].text, /part of Pro/);
+});
+
+
+const PROJECT = {
+  'APP.md': 'not part of the Android build',
+  'android/settings.gradle.kts': 'rootProject.name = "x"',
+  'android/app/build.gradle.kts': 'plugins {}',
+  'android/app/src/main/java/A.kt': 'class A',
+  'android/gradlew': '#!/bin/sh',
+  'android/build/junk.txt': 'compiled output',
+  'android/local.properties': 'sdk.dir=/x',
+  'android/app/release.jks': 'a key from the repo',
+};
+
+test('a Pro owner builds a native app from the android/ folder of its repo, in a build of its own', async (t) => {
+  const s = await setup(t, { repoFiles: PROJECT });
+  const pat = s.session('pat@outlook.com');
+  assert.match(await s.page(pat), /Native: the android\/ folder of the repo/);
+  assert.equal((await s.build(pat, 'bakery', { source: 'evil' })).status, 400);
+  // A Starter owner can't, natively or not.
+  const sam = s.session('sam@outlook.com');
+  const no = await s.build(sam, 'blog', { source: 'native' });
+  assert.equal(no.status, 400);
+  assert.match(await no.text(), /Android apps are part of Pro/);
+  assert.equal(s.droplets.size, 0);
+
+  const r = await s.build(pat, 'bakery', { source: 'native', name: 'Bakery' });
+  assert.match(await r.text(), /the Android app is being built \(A-0001\)/);
+  await s.until(() => s.droplets.size === 1);
+  const d = [...s.droplets.values()][0];
+  assert.match(d.user_data, /iptables -I DOCKER-USER -d 169\.254\.169\.254 -j DROP/, 'builds can\'t read the droplet\'s metadata (and its token)');
+  const job = await (await s.worker('GET', 'next', { token: s.tokenOf() })).json();
+  assert.deepEqual(Object.keys(job.files).sort(), ['app/build.gradle.kts', 'app/src/main/java/A.kt', 'settings.gradle.kts'], 'only the project: no wrapper, output, local settings or keys');
+  assert.deepEqual(Object.keys(job.binary), ['keystore.p12']);
+  assert.deepEqual(job.args, ['-PversionCode=1', '-PappId=build.appfactory.bakery', '-PappName=Bakery', '-PappHost=bakery.apps.example.com', '-PappSlug=bakery', '-PfactoryUrl=https://factory.apps.example.com']);
+  assert.equal(job.isolated, true, 'a Gradle cache of its own');
+  assert.equal(job.task, 'assembleRelease');
+  await assert.rejects(fs.access(path.join(s.traefik, 'af--a-bakery.yml')), 'a native app is no wrapper: no assetlinks route');
+  assert.equal((await s.app('bakery')).android.source, 'native');
+});
+
+test('a native build says what is missing instead of starting a build server', async (t) => {
+  const s = await setup(t, { repoFiles: { 'APP.md': 'x' } });
+  const r = await s.build(s.session('pat@outlook.com'), 'bakery', { source: 'native' });
+  assert.equal(r.status, 400);
+  const body = await r.text();
+  assert.match(body, /no Android project in the app/);
+  assert.equal(s.droplets.size, 0);
+});
+
+test('a native app signs in: the person agrees, the app swaps a one-time code and its PKCE verifier for a token, and the gate names the person', async (t) => {
+  const s = await setup(t, { repoFiles: PROJECT });
+  const pat = s.session('pat@outlook.com');
+  await s.build(pat, 'bakery', { source: 'native' });
+  const pkg = 'build.appfactory.bakery';
+  const verifier = crypto.randomBytes(48).toString('base64url');
+  const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+  const q = (o = {}) => new URLSearchParams({ app: 'bakery', redirect: `${pkg}://auth`, challenge, state: 'abc', ...o });
+  const ask = (o, cookie = pat) => fetch(`${s.url}/native/login?${q(o)}`, { headers: { cookie }, redirect: 'manual' });
+
+  assert.equal((await ask({}, '')).status, 303, 'signed out: sign in first');
+  assert.equal((await ask({ redirect: 'evil.app://auth' })).status, 400, 'only the app\'s own address gets the code');
+  assert.equal((await ask({ challenge: 'short' })).status, 400);
+  assert.equal((await ask({ app: 'blog' }, s.session('sam@outlook.com'))).status, 400, 'not a native app');
+  assert.equal((await ask({}, s.session('sam@outlook.com'))).status, 400, 'someone who can\'t open the app gets nothing');
+
+  // The person is asked first: no code until they agree.
+  let r = await ask();
+  assert.equal(r.status, 200);
+  const html = await r.text();
+  assert.match(html, /Sign in to Pat&#39;s Bakery\?|Sign in to Pat's Bakery\?/);
+  assert.match(html, /pat@outlook\.com/);
+  const form = Object.fromEntries([...html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map((m) => [m[1], m[2].replace(/&amp;/g, '&')]));
+  assert.equal(form.challenge, challenge);
+  const post = (body) => fetch(`${s.url}/native/login`, { method: 'POST', headers: { cookie: pat, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(body), redirect: 'manual' });
+  assert.equal((await post({ ...form, csrf: 'forged' })).status, 403, 'a forged form gets nothing');
+  r = await post(form);
+  assert.equal(r.status, 302);
+  const loc = new URL(r.headers.get('location'));
+  assert.equal(`${loc.protocol}//${loc.host}`, `${pkg}://auth`);
+  assert.equal(loc.searchParams.get('state'), 'abc');
+  const code = loc.searchParams.get('code');
+
+  const swap = (c, v) => fetch(`${s.url}/native/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ code: c, verifier: v }) });
+  assert.equal((await swap(code, crypto.randomBytes(48).toString('base64url'))).status, 400, 'a code without its verifier is useless');
+  const ok = await swap(code, verifier);
+  assert.equal(ok.status, 200);
+  const tok = await ok.json();
+  assert.equal(tok.email, 'pat@outlook.com');
+  assert.equal(tok.host, 'bakery.apps.example.com');
+  assert.equal((await swap(code, verifier)).status, 400, 'a code works once');
+
+  // The gate: the token opens its own app, naming the person (signed, like a cookie sign-in).
+  const verify = (host, headers) => fetch(`${s.url}/_gate/verify`, { headers: { 'x-forwarded-host': host, 'x-forwarded-uri': '/x', 'x-forwarded-method': 'GET', ...headers }, redirect: 'manual' });
+  let v = await verify('bakery.apps.example.com', { authorization: `Bearer ${tok.token}` });
+  assert.equal(v.status, 200);
+  assert.equal(v.headers.get('x-auth-email'), 'pat@outlook.com');
+  assert.ok(v.headers.get('x-auth-signature'));
+  // Not another app, and no sign-in page for a program: a plain 401.
+  v = await verify('blog.apps.example.com', { authorization: `Bearer ${tok.token}` });
+  assert.equal(v.status, 401);
+  // Another kind of bearer (a public app's own API key) is the app's business: it passes, unnamed.
+  v = await verify('game.apps.example.com', { authorization: 'Bearer my-own-api-key' });
+  assert.equal(v.status, 200);
+  assert.equal(v.headers.get('x-auth-email'), '');
 });

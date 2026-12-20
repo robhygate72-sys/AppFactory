@@ -3,7 +3,8 @@
 #
 # It asks App Factory for the next build, writes the project's files, builds the APK with
 # Gradle inside an Android SDK container, and sends the APK back. It only ever builds the
-# project App Factory sends: no customer code runs here.
+# project App Factory sends. A native app's build (job["isolated"]) runs the customer's own
+# Gradle files, so it gets its own cache and can't reach the cloud's metadata service.
 #
 # Settings come from the environment (see userData in src/android.js):
 #   FACTORY_URL, WORKER_TOKEN, SDK_IMAGE, GRADLE_VERSION
@@ -107,17 +108,22 @@ def build(job):
             with open(full, "wb") as f:
                 f.write(base64.b64decode(b64))
         env = dict(os.environ, KS_PASS=job["password"])
+        # A native app's build runs the customer's own Gradle files: it gets a Gradle cache of
+        # its own (thrown away with the job), so it can't change what later builds download.
+        if job.get("isolated"):
+            home = ["-e", "GRADLE_USER_HOME=/work/.gradle-home"]
+        else:
+            home = ["-v", GRADLE_HOME + ":/gradle-home", "-e", "GRADLE_USER_HOME=/gradle-home"]
         cmd = [
-            "docker", "run", "--rm",
+            "docker", "run", "--rm", "--security-opt", "no-new-privileges",
             "-v", root + ":/work",
             "-v", GRADLE_DIR + ":/opt/gradle:ro",
-            "-v", GRADLE_HOME + ":/gradle-home",
-            "-e", "GRADLE_USER_HOME=/gradle-home",
+        ] + home + [
             "-e", "KS_PASS",
+            "-e", "KS_FILE=/work/keystore.p12",
             "-w", "/work",
             IMAGE,
-            "/opt/gradle/gradle-%s/bin/gradle" % GRADLE, "--no-daemon", "--console=plain", job["task"],
-        ]
+            "/opt/gradle/gradle-%s/bin/gradle" % GRADLE, "--no-daemon", "--console=plain"] + [str(x) for x in job.get("args", [])] + [job["task"]]
         ok, out = sh(cmd, int(job.get("minutes", 15)) * 60, env)
         apk = safe_join(root, job["output"])
         if ok and os.path.isfile(apk):

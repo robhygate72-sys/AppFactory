@@ -55,6 +55,7 @@ export function identityHeaders(cfg, app, host, email, nameEncoded, now = Date.n
   return { 'x-auth-email': email, 'x-auth-name': nameEncoded, 'x-auth-time': time, 'x-auth-signature': signature };
 }
 const APP_COOKIE_HOURS = 12;
+const NATIVE_TOKEN_DAYS = 30;
 
 // Separate keys per purpose, so a token or cookie made for one use can never be
 // replayed as another (e.g. an app cookie as an App Factory session).
@@ -220,7 +221,8 @@ export function createGate({ cfg, registry, log = console, wantsBadge = () => fa
     const cookieAttrs = 'Path=/; HttpOnly; Secure; SameSite=Lax';
     const toLogin = () => {
       const method = String(req.headers['x-forwarded-method'] || 'GET').toUpperCase();
-      if (method !== 'GET' && method !== 'HEAD') {
+      // A program (a native app, say) can't follow a sign-in page: tell it plainly instead.
+      if ((method !== 'GET' && method !== 'HEAD') || req.headers.authorization) {
         res.writeHead(401, { 'content-type': 'text/plain' });
         return res.end(`Sign in with ${accountPhrase(cfg)}`);
       }
@@ -281,7 +283,12 @@ export function createGate({ cfg, registry, log = console, wantsBadge = () => fa
       return res.end('open');
     }
 
-    const c = unsign(cookieKey, parseCookies(req.headers.cookie)[APP_COOKIE]);
+    // A native Android app signs in with a token from /native/token (see nativeExchange), sent as
+    // "Authorization: Bearer". It stands for its person as the app cookie does. Any other bearer
+    // (an app's own API keys, say) is left alone and passed through to the app.
+    const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '')?.[1];
+    const n = bearer ? unsign(cookieKey, bearer) : null;
+    const c = n?.kind === 'native' ? n : unsign(cookieKey, parseCookies(req.headers.cookie)[APP_COOKIE]);
     const signedIn = c && c.host === host && emailAllowed(c.email);
 
     // A public app: everyone gets in with no sign-in. Someone who has signed in to it
@@ -317,6 +324,49 @@ export function createGate({ cfg, registry, log = console, wantsBadge = () => fa
     const token = sign(tokenKey, { host: found.host, email: user.email, name: user.name }, 120);
     const rd = safePath(query.get('rd') || '/');
     return `https://${found.host}/_af/callback?t=${encodeURIComponent(token)}&rd=${encodeURIComponent(rd)}`;
+  }
+
+  // ---- Native apps: sign in with a one-time code and a PKCE challenge ----
+  // 1. The app opens App Factory's /native/login in a browser tab (the person signs in with Google
+  //    as usual). nativeStart checks the app and that the way back is the app's own address
+  //    (<package id>://auth), then makes a code that lives 2 minutes and works once.
+  // 2. The app swaps the code and its secret (the verifier of the challenge it sent) for a token.
+  //    Another app that grabbed the code can't, because it never had the verifier.
+  const usedCodes = new Map();
+  const b64sha = (s) => crypto.createHash('sha256').update(s).digest('base64url');
+  async function nativeCheck(user, query) {
+    const app = await registry.get(String(query.get('app') || ''));
+    // A web address's scheme can't hold "_", which package ids do: the app's is its id with "-".
+    const pkg = app?.android?.packageId?.replace(/_/g, '-');
+    if (!app || app.android?.source !== 'native' || !pkg) return { error: 'That isn\'t a native Android app made here.' };
+    if (!(isPublicApp(app, cfg) || canOpen(app, user.email, cfg.adminEmails)) || !emailAllowed(user.email)) return { error: 'You can\'t open that app.' };
+    if (query.get('redirect') !== `${pkg}://auth`) return { error: 'That app can only be signed in from itself.' };
+    const challenge = String(query.get('challenge') || '');
+    if (!/^[A-Za-z0-9_-]{43}$/.test(challenge)) return { error: 'The sign-in request is incomplete.' };
+    return { app, pkg, challenge };
+  }
+  async function nativeStart(user, query) {
+    const ok = await nativeCheck(user, query);
+    if (ok.error) return ok;
+    const { app, pkg, challenge } = ok;
+    const code = sign(tokenKey, { kind: 'ncode', slug: app.slug, email: user.email, name: user.name || '', challenge, id: crypto.randomBytes(9).toString('base64url') }, 120);
+    const state = String(query.get('state') || '').slice(0, 100);
+    return { location: `${pkg}://auth?code=${encodeURIComponent(code)}${/^[A-Za-z0-9_-]*$/.test(state) && state ? `&state=${state}` : ''}` };
+  }
+  async function nativeExchange(code, verifier) {
+    const c = unsign(tokenKey, String(code || ''));
+    if (!c || c.kind !== 'ncode' || typeof verifier !== 'string' || verifier.length < 43 || verifier.length > 128) return { error: 'invalid_grant' };
+    if (b64sha(verifier) !== c.challenge) return { error: 'invalid_grant' };
+    const now = Date.now();
+    for (const [k, exp] of usedCodes) if (exp < now) usedCodes.delete(k);
+    if (usedCodes.has(c.id)) return { error: 'invalid_grant' };
+    usedCodes.set(c.id, now + 130000);
+    const app = await registry.get(c.slug);
+    if (!app || !emailAllowed(c.email) || !(isPublicApp(app, cfg) || canOpen(app, c.email, cfg.adminEmails))) return { error: 'invalid_grant' };
+    // The address the app was built to call (its own domain, if it has one).
+    const host = app.android?.host || new URL(app.url).host;
+    const ttl = NATIVE_TOKEN_DAYS * 86400;
+    return { token: sign(cookieKey, { kind: 'native', host, email: c.email, name: c.name }, ttl), expires_in: ttl, email: c.email, name: c.name, host };
   }
 
   // ---- Traefik route files ----
@@ -487,6 +537,9 @@ http:
       }
     },
     // Re-write every app's route at start-up, in case a file was deleted.
+    nativeCheck,
+    nativeStart,
+    nativeExchange,
     async healAll() {
       try {
         await this.ensureGate();

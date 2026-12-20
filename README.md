@@ -269,6 +269,26 @@ Where `DIGITALOCEAN_TOKEN` is set, owners whose plan includes it (Pro: **Android
 
 Setting it up: in DigitalOcean create an API token (API → Tokens) with write access to Droplets and Tags, and set it as `DIGITALOCEAN_TOKEN`. The Admin page and `get_factory_status` show whether it is on, the build server if one is running, and the last builds. A first build takes about 8 minutes (the droplet starts from plain Ubuntu); to make it faster, snapshot a droplet that already has Docker and the SDK image and set `ANDROID_DROPLET_IMAGE` to the snapshot's id.
 
+### Native apps (Kotlin + Jetpack Compose), Pro
+
+`build_android_app` with `source: "native"` (or "Kind: Native" on the app's card) builds the
+`android/` folder of the app's own repo instead of the web wrapper. The factory reads the folder from
+GitHub, drops Gradle wrappers, build output, `local.properties` and key files, and sends it to the
+build server with `-PappId`, `-PappName`, `-PversionCode`, `-PappHost`, `-PappSlug`, `-PfactoryUrl`
+and the app's signing key (`KS_FILE`, `KS_PASS`). Limits: 400 files, 8 MB in all, 2 MB a file,
+30 minutes. Counts towards the plan's Android builds a day.
+
+A native build runs the customer's own Gradle files, so: it gets a Gradle cache of its own (thrown
+away afterwards; wrapper builds share one), its container can't reach the cloud's metadata service
+(which holds the worker's token), and it runs with `no-new-privileges`.
+
+Sign-in: the app opens `/native/login` in a browser tab. The person signs in as usual and is asked
+"Sign in to <app>?" (so another app on the phone can't do it silently). The app gets a one-time code
+at `<app id with - for _>://auth` and swaps it, with its PKCE verifier, at `/native/token` for a
+30-day token. Sent as `Authorization: Bearer`, the gate names the person to that one app (signed
+X-Auth-* headers, as for a cookie). Other bearers (an app's own API keys) pass through untouched,
+and a request with an Authorization header gets a plain 401 instead of a sign-in page.
+
 ## Adding people to an app
 
 With `INVITE_ANYONE` on (the default where `PUBLIC_APPS=true`), an owner can add anyone by email, as an **editor** (changes the app with their Claude) or under **Who can open it**. Being on one of those lists is what lets them sign in: they see and work on what's shared with them, but can't make apps of their own; where they would see **Create app** they see the plans instead. Taken off every list, they're out at once. Each newly added person is emailed what they've been given and how to start, from `EMAIL_FROM` through Resend (`RESEND_API_KEY`), with replies going to the owner. Without a key nobody is emailed, and the owner is shown the link to pass on. One person can send at most 25 invitations a day (admins: no limit).

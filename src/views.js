@@ -481,7 +481,7 @@ function androidSection(app, { user, cfg, planLimits, androidInfo }) {
   const s = androidInfo.status(app);
   const onPlan = !planLimits || planLimits.androidBuildsPerDay !== 0;
   const csrf = `<input type="hidden" name="csrf" value="${esc(user.csrf)}">`;
-  const state = s.active ? 'building' : s.latest ? `version ${esc(s.latest.versionCode)}` : onPlan ? 'none yet' : 'Pro';
+  const state = s.active ? 'building' : s.latest ? `version ${esc(s.latest.versionCode)}${s.source === 'native' ? ' (native)' : ''}` : onPlan ? 'none yet' : 'Pro';
   if (!onPlan && !s.latest) {
     return `<details>${sum('Android app', state)}
 <p class="meta" style="margin-top:10px;margin-bottom:0">Pro can turn this app into an Android app: an APK people install, with its own icon, that opens the app full screen. <a href="/plans">See Pro</a></p></details>`;
@@ -496,6 +496,7 @@ function androidSection(app, { user, cfg, planLimits, androidInfo }) {
     : `<form method="post" action="/apps/${esc(app.slug)}/android" style="margin-top:10px">${csrf}
 <label class="meta">Name under the icon <input name="name" maxlength="30" value="${esc(s.name || app.name)}"></label>
 <label class="meta">Colour <input name="color" type="color" value="${esc((s.themeColor || '#0E1A2B').toLowerCase())}"></label>
+<label class="meta">Kind <select name="source"><option value="web"${s.source === 'native' ? '' : ' selected'}>Opens the web app</option><option value="native"${s.source === 'native' ? ' selected' : ''}>Native: the android/ folder of the repo</option></select></label>
 <button class="ghost">${s.latest ? 'Build it again' : 'Build the Android app'}</button></form>
 <p class="meta" style="margin:6px 0 0">${s.latest ? 'Only needed to change the name, icon or colour: the Android app always shows the live web app.' : 'Makes an APK people install: its own icon, and the app full screen.'} For its own icon, ask your AI to add a square <code>icon-512.png</code> to the app first.</p>`;
   return `<details${s.active ? ' open' : ''}>${sum('Android app', state)}${progressNote}${failed}${get}${form}</details>`;
@@ -976,6 +977,16 @@ ${cfg.allowedEmails.length ? row('Invited people', cfg.allowedEmails.map(esc).jo
 ${row('Admins', cfg.adminEmails.map(esc).join(', ') || '<span class="meta">none set</span>')}
 </table></div>`,
   });
+}
+
+// A native Android app asks to sign in as this person: say which app, and ask first, so that
+// another app on the phone can't sign in as them without their knowing.
+export function nativeLoginPage({ user, app, fields }) {
+  const hidden = Object.entries({ ...fields, csrf: user.csrf }).map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`).join('');
+  return layout({ title: 'Sign in on your phone', user, body: `<div class="card"><h1>Sign in to ${esc(app.name)}?</h1>
+<p>The <b>${esc(app.name)}</b> Android app on this phone is asking to sign in as <b>${esc(user.email)}</b>. It will be able to use ${esc(app.name)} as you for 30 days.</p>
+<p class="meta">Only continue if you just tapped sign in, in that app.</p>
+<form method="post" action="/native/login">${hidden}<button>Sign in</button> <a class="btn ghost" href="/">Cancel</a></form></div>` });
 }
 
 export function errorPage({ user, title, message, status = 400 }) {

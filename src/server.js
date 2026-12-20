@@ -12,7 +12,7 @@ import { createGitHub } from './github.js';
 import { createCoolify } from './coolify.js';
 import { createRegistry } from './registry.js';
 import { createProvisioner, toSlug, validateSlug, isActive } from './provision.js';
-import { secretsPage, helpPage, loginPage, homePage, adminPage, usersPage, errorPage, connectPage, guidancePage, setBrand, plansPage, landingPage, limitsPage, legalPage, acceptPage } from './views.js';
+import { secretsPage, helpPage, loginPage, homePage, adminPage, usersPage, errorPage, nativeLoginPage, connectPage, guidancePage, setBrand, plansPage, landingPage, limitsPage, legalPage, acceptPage } from './views.js';
 import { createLimits, FIELDS } from './limits.js';
 import { createTickets, KINDS as REQUEST_KINDS, STATUSES as REQUEST_STATUSES } from './tickets.js';
 import { createBuildQueue } from './queue.js';
@@ -166,7 +166,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   billing.onDomain?.((sub) => domains.onSubscription(sub));
   // Android apps, built on a DigitalOcean droplet that exists only while builds run.
   const appFetch = createAppFetch({ cfg, ...(deps.appAddress ? { address: deps.appAddress } : {}), ...(deps.appFetchTimeoutMs ? { timeoutMs: deps.appFetchTimeoutMs } : {}) });
-  const android = deps.android || createAndroid({ cfg, registry, limits, gate, appFetch, log: deps.log || console, ...(deps.oceanFetch ? { fetchImpl: deps.oceanFetch } : {}), ...deps.androidOptions });
+  const android = deps.android || createAndroid({ cfg, registry, limits, gate, github, appFetch, log: deps.log || console, ...(deps.oceanFetch ? { fetchImpl: deps.oceanFetch } : {}), ...deps.androidOptions });
   const secure = cfg.publicUrl.startsWith('https://');
   const secret = cfg.sessionSecret;
 
@@ -894,6 +894,12 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       const r = await oauth.register(body);
       return sendJson(r.status, r.body);
     }
+    // A native Android app swaps its one-time code for a token (see gate.nativeExchange).
+    if (p === '/native/token' && req.method === 'POST') {
+      const f = await readForm(req);
+      const r = await gate.nativeExchange(f.code, f.verifier);
+      return r.error ? sendJson(400, { error: r.error }) : sendJson(200, r);
+    }
     if (p === '/oauth/token' && req.method === 'POST') {
       const r = await oauth.token(await readForm(req));
       return sendJson(r.status, r.body);
@@ -927,7 +933,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       if (req.method === 'GET' && p === '/') return send(res, 200, loginPage({ cfg }));
       // An AI tool sent them here to connect: sign in first, then come back to the question.
       if (req.method === 'GET' && p === '/oauth/authorize') return redirect(res, `/auth/login?next=${encodeURIComponent(url.pathname + url.search)}`);
-      if (req.method === 'GET' && p === '/gate/login') return redirect(res, `/auth/login?next=${encodeURIComponent(url.pathname + url.search)}`);
+      if (req.method === 'GET' && (p === '/gate/login' || p === '/native/login')) return redirect(res, `/auth/login?next=${encodeURIComponent(url.pathname + url.search)}`);
       if (req.method === 'GET' && p === '/billing/start') return redirect(res, `/auth/login?next=${encodeURIComponent(url.pathname + url.search)}`);
       return redirect(res, '/');
     }
@@ -1027,6 +1033,14 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       return res.end();
     }
 
+    // A native Android app asks to sign in as this person: ask them first (see nativeLoginPage).
+    if (p === '/native/login' && req.method === 'GET') {
+      const fields = Object.fromEntries(['app', 'redirect', 'challenge', 'state'].map((k) => [k, url.searchParams.get(k) || '']));
+      const r = await gate.nativeCheck(user, url.searchParams);
+      if (r.error) return sendError(res, user, 'Can\'t sign in', r.error, 400);
+      return send(res, 200, nativeLoginPage({ user, app: r.app, fields }));
+    }
+
     // Every POST needs the per-session CSRF token.
     let form = {};
     if (req.method === 'POST') {
@@ -1037,6 +1051,13 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       if (isReadOnly(user.email) && /^\/apps(\/|$)/.test(p) && !/^\/apps\/[a-z0-9-]+\/delete$/.test(p)) {
         return renderHome(res, user, { error: READ_ONLY_MSG, status: 403 });
       }
+    }
+
+    if (p === '/native/login' && req.method === 'POST') {
+      const r = await gate.nativeStart(user, new URLSearchParams(form));
+      if (r.error) return sendError(res, user, 'Can\'t sign in', r.error, 400);
+      res.writeHead(302, { location: r.location, 'cache-control': 'no-store' });
+      return res.end();
     }
 
     if (p === '/auth/logout' && req.method === 'POST') {
@@ -1164,7 +1185,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     if (an && req.method === 'POST') {
       const app = await ownedApp(res, user, an[1], 'manage');
       if (!app) return;
-      const r = await ops.android.build(app, user, { name: form.name, themeColor: form.color });
+      const r = await ops.android.build(app, user, { name: form.name, themeColor: form.color, source: form.source });
       if (r.error) return renderHome(res, user, { error: r.error, status: 400 });
       return renderHome(res, user, { notice: `${app.name}: the Android app is being built (${r.job.build}). It takes about 5 to 10 minutes: a build server is started for it, then deleted. Refresh this page to see when it's ready.` });
     }

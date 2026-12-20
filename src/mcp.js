@@ -152,7 +152,7 @@ const TOOLS = [
   {
     name: 'build_android_app', title: 'Build the Android app',
     description: 'Make (or remake) the app\'s Android app: an APK that opens the web app full screen from its own icon. Plans that include it (Pro); for the app\'s owner or an admin. The web app stays where it is, so changing its code never needs a new APK: build again only to change the name, icon or colour. The icon is the app\'s own if it serves a square PNG at /icon-512.png (add one with write_files first), else a plain tile in the colour. The build takes about 5 to 10 minutes because a build server is started for it; call get_android_app until its state is "done".',
-    inputSchema: obj({ app: APP, name: str('The name under the icon, up to 30 characters. Default: the app\'s name.'), theme_color: str('The colour of the status bar and the plain icon, as "#RRGGBB". Default: dark navy, or the colour used last time.') }, ['app']),
+    inputSchema: obj({ app: APP, name: str('The name under the icon, up to 30 characters. Default: the app\'s name.'), theme_color: str('The colour of the status bar and the plain icon, as "#RRGGBB". Default: dark navy, or the colour used last time.'), source: { type: 'string', enum: ['web', 'native'], description: '"web" (default): an Android app that opens the web app. "native": build the Kotlin + Jetpack Compose project in the app\'s repo (its android/ folder; read_guidance has the Android template) as a real Android app, signed in to App Factory. Native apps are rebuilt for every code change. Pro plan.' } }, ['app']),
   },
   { name: 'get_android_app', title: 'Android app status', read: true, description: 'The app\'s Android app: the state of the newest build (queued, building, done or failed, with the end of the log if it failed), and the link to download the newest APK. Give the person that link to open on their Android phone.', inputSchema: obj({ app: APP }, ['app']) },
   { name: 'list_settings', title: 'List settings', read: true, description: 'The names of the app\'s settings (environment variables). Values are never shown.', inputSchema: obj({ app: APP }, ['app']) },
@@ -809,9 +809,9 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
       return { app: app.slug, review_before_live: on, your_changes_go_to: await workBranch(app, user) };
     },
 
-    async build_android_app(user, { app: slug, name, theme_color: themeColor }) {
+    async build_android_app(user, { app: slug, name, theme_color: themeColor, source }) {
       const app = await find(user, slug, 'manage');
-      const r = await ops.android.build(app, user, { name, themeColor });
+      const r = await ops.android.build(app, user, { name, themeColor, source });
       if (r.error) fail(r.error);
       return { app: app.slug, ...r.job, icon: r.icon ? `the app's own ${r.icon}` : 'a plain tile in the colour (the app serves no /icon-512.png)', next: 'A build server is being started for this build. Call get_android_app in about 5 minutes, and again until state is "done".' };
     },

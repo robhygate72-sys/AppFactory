@@ -34,6 +34,10 @@ import { fileURLToPath } from 'node:url';
 const run = promisify(execFile);
 
 export const MAX_APK_BYTES = 40 * 1024 * 1024;
+const NATIVE_MAX_FILES = 400;
+const NATIVE_MAX_BYTES = 8 * 1048576;
+const NATIVE_MAX_FILE = 2 * 1048576;
+const NATIVE_BUILD_MINUTES = 30; // a native app compiles more than a wrapper
 const BUILD_MINUTES = 20; // a build still running after this has failed
 const START_MINUTES = 25; // a build still waiting for the build server after this has failed
 const MAX_LIFE_MINUTES = 120; // a build server older than this is deleted whatever it is doing
@@ -253,7 +257,7 @@ const tail = (text, n = 6000) => {
   return s.length > n ? `…${s.slice(-n)}` : s;
 };
 
-export function createAndroid({ cfg, registry, limits, gate = null, appFetch = null, fetchImpl = fetch, keygen = opensslKeygen, log = console, now = () => Date.now(), workerSource = null }) {
+export function createAndroid({ cfg, registry, limits, gate = null, github = null, appFetch = null, fetchImpl = fetch, keygen = opensslKeygen, log = console, now = () => Date.now(), workerSource = null }) {
   const dir = path.join(cfg.dataDir, 'android');
   const stateFile = path.join(dir, 'state.json');
   const keyFile = (slug) => path.join(dir, 'keys', `${slug}.json`);
@@ -338,6 +342,9 @@ for i in 1 2 3 4 5; do
 done
 if ! command -v docker >/dev/null; then note 'failed: Docker could not be installed'; exit 1; fi
 systemctl start docker || true
+# Builds run code from customers' repos. Keep them away from the cloud's metadata service,
+# which holds this script (and so the worker's token).
+iptables -I DOCKER-USER -d 169.254.169.254 -j DROP || iptables -I FORWARD -d 169.254.169.254 -j DROP
 note 'Docker installed'
 mkdir -p /opt/af
 cat > /opt/af/worker.py <<'AF_WORKER_EOF'
@@ -405,7 +412,8 @@ note "failed: the worker stopped: $(tail -c 1500 /var/log/af-worker.log)"
       const t = now();
       let changed = false;
       for (const j of state.jobs) {
-        if (j.status === 'building' && t - Date.parse(j.startedAt) > BUILD_MINUTES * 60000) { finish(j, false, { error: `The build took longer than ${BUILD_MINUTES} minutes and was stopped.` }); changed = true; }
+        const limit = j.source === 'native' ? NATIVE_BUILD_MINUTES : BUILD_MINUTES;
+        if (j.status === 'building' && t - Date.parse(j.startedAt) > limit * 60000) { finish(j, false, { error: `The build took longer than ${limit} minutes and was stopped.` }); changed = true; }
         if (j.status === 'queued' && t - Date.parse(j.at) > START_MINUTES * 60000) { finish(j, false, { error: `The build server didn't start within ${START_MINUTES} minutes${state.droplet?.note ? ` (last heard: ${state.droplet.note})` : ''}.` }); changed = true; }
       }
       if (changed) await save();
@@ -436,6 +444,34 @@ note "failed: the worker stopped: $(tail -c 1500 /var/log/af-worker.log)"
     } finally {
       ticking = false;
     }
+  }
+
+  // ---- a native app: the Gradle project in the app's repo, in its android/ folder ----
+  // (a Kotlin + Jetpack Compose project made from eWATER's Android template). The app's own
+  // code is built on the build server; the factory signs it with the app's key, so the
+  // project can't choose its own application id, version or signing: they are passed in.
+  const SKIP_NATIVE = /(^|\/)(build|\.gradle|\.idea|\.git|\.kotlin)\/|(^|\/)local\.properties$|(^|\/)gradlew(\.bat)?$|(^|\/)gradle\/wrapper\/|\.(iml|jks|keystore|p12)$/;
+  async function nativeProject(app) {
+    if (!github || !cfg.githubOwner || !app.repo) throw new Error('This App Factory can\'t read the app\'s repo.');
+    const tree = await github.listTree(cfg.githubOwner, app.repo, 'main');
+    if (tree.truncated) throw new Error('The app\'s repo is too big to read.');
+    const picked = tree.files.filter((f) => f.path.startsWith('android/') && !SKIP_NATIVE.test(f.path));
+    if (!picked.some((f) => /^android\/settings\.gradle(\.kts)?$/.test(f.path))) throw new Error('There is no Android project in the app\'s repo: it needs an android/ folder with a settings.gradle.kts (start from eWATER\'s Android template).');
+    if (picked.length > NATIVE_MAX_FILES) throw new Error(`The android/ folder has ${picked.length} files; the limit is ${NATIVE_MAX_FILES}.`);
+    if (picked.reduce((n, f) => n + f.size, 0) > NATIVE_MAX_BYTES || picked.some((f) => f.size > NATIVE_MAX_FILE)) throw new Error(`The android/ folder is too big (limit ${NATIVE_MAX_BYTES / 1048576} MB in all, ${NATIVE_MAX_FILE / 1048576} MB a file).`);
+    const files = {};
+    const binary = {};
+    const queue = [...picked];
+    await Promise.all(Array.from({ length: 6 }, async () => {
+      for (let f = queue.shift(); f; f = queue.shift()) {
+        const got = await github.readFile(cfg.githubOwner, app.repo, 'main', f.path);
+        if (!got) throw new Error(`${f.path} changed while it was being read. Try again.`);
+        const rel = f.path.slice('android/'.length);
+        if (got.bytes.subarray(0, 4096).includes(0)) binary[rel] = got.bytes.toString('base64');
+        else files[rel] = got.bytes.toString('utf8');
+      }
+    }));
+    return { files, binary };
   }
 
   // ---- keys and icons ----
@@ -470,7 +506,7 @@ note "failed: the worker stopped: $(tail -c 1500 /var/log/af-worker.log)"
   const buildsToday = (email) => state.builds[norm(email)]?.[day()] || 0;
   const jobsOf = (slug) => state.jobs.filter((j) => j.slug === slug);
   const downloadUrl = (app) => `${cfg.publicUrl}/android/${app.slug}/${app.slug}.apk`;
-  const shown = (j) => (j ? { build: j.id, state: j.status, version: j.versionCode, asked_by: j.by, asked: j.at, started: j.startedAt || null, finished: j.finishedAt || null, ...(j.error ? { error: j.error } : {}), ...(j.status === 'failed' && j.log ? { log: j.log } : {}) } : null);
+  const shown = (j) => (j ? { build: j.id, source: j.source || 'web', state: j.status, version: j.versionCode, asked_by: j.by, asked: j.at, started: j.startedAt || null, finished: j.finishedAt || null, ...(j.error ? { error: j.error } : {}), ...(j.status === 'failed' && j.log ? { log: j.log } : {}) } : null);
 
   return {
     ready,
@@ -488,10 +524,13 @@ note "failed: the worker stopped: $(tail -c 1500 /var/log/af-worker.log)"
     },
 
     // Ask for an Android app to be built. -> { error } or { job }
-    async request(app, user, { name, themeColor } = {}) {
+    async request(app, user, { name, themeColor, source } = {}) {
       await ready;
       if (!enabled()) return { error: 'Android apps aren\'t switched on here yet.' };
-      if (!app.coolifyUuid || app.status !== 'ready') return { error: `${app.name} has to be live first: the Android app opens the web app.` };
+      if (source && source !== 'web' && source !== 'native') return { error: 'source must be "web" (the web app in an Android wrapper) or "native" (the android/ folder of the app\'s repo).' };
+      const native = (source || app.android?.source || 'web') === 'native';
+      if (native && !app.steps?.repo) return { error: `${app.name} has no repo yet, so there is no Android project to build.` };
+      if (!native && (!app.coolifyUuid || app.status !== 'ready')) return { error: `${app.name} has to be live first: the Android app opens the web app.` };
       if (app.suspended) return { error: `${app.name} is paused, so it can't be built.` };
       const why = this.refusal(app);
       if (why) return { error: `${app.name}: ${why}.` };
@@ -504,18 +543,23 @@ note "failed: the worker stopped: $(tail -c 1500 /var/log/af-worker.log)"
       const label = cleanAppName(name || app.android?.name || app.name, app.slug);
       let key;
       try { key = await keyOf(app.slug, true); } catch (e) { log.error?.(`[android] key for ${app.slug}: ${e.message}`); return { error: 'The app\'s signing key couldn\'t be made. Try again; if it happens again, tell us with Get help.' }; }
-      const icon = await iconFor(app, colour);
-      await fs.mkdir(path.dirname(iconFile(app.slug)), { recursive: true });
-      await fs.writeFile(iconFile(app.slug), icon.bytes);
+      if (native) {
+        try { await nativeProject(app); } catch (e) { return { error: `${app.name}: ${e.message}` }; }
+      }
+      const icon = native ? { bytes: null, from: null } : await iconFor(app, colour);
+      if (!native) {
+        await fs.mkdir(path.dirname(iconFile(app.slug)), { recursive: true });
+        await fs.writeFile(iconFile(app.slug), icon.bytes);
+      }
 
       const versionCode = (app.android?.versionCode || 0) + 1;
-      app.android = { ...(app.android || {}), packageId, name: label, themeColor: colour.toUpperCase(), host, fingerprint: key.fingerprint, versionCode, icon: icon.from };
+      app.android = { ...(app.android || {}), source: native ? 'native' : 'web', packageId, name: label, themeColor: colour.toUpperCase(), host, fingerprint: key.fingerprint, versionCode, icon: icon.from };
       await registry.put(app);
       // The app's address now answers /.well-known/assetlinks.json, which is what lets
       // Android show it full screen with no address bar.
-      if (gate && app.steps?.gated) await gate.writeRoute(app).catch((e) => log.error?.(`[android] route for ${app.slug}: ${e.message}`));
+      if (!native && gate && app.steps?.gated) await gate.writeRoute(app).catch((e) => log.error?.(`[android] route for ${app.slug}: ${e.message}`));
 
-      const job = { id: `A-${String(++state.seq).padStart(4, '0')}`, slug: app.slug, by: user.email, status: 'queued', at: iso(), versionCode, packageId, host, name: label, themeColor: colour.toUpperCase() };
+      const job = { id: `A-${String(++state.seq).padStart(4, '0')}`, slug: app.slug, by: user.email, status: 'queued', at: iso(), versionCode, packageId, host, name: label, themeColor: colour.toUpperCase(), source: native ? 'native' : 'web' };
       state.jobs.push(job);
       const e = norm(app.createdBy);
       (state.builds[e] ||= {})[day()] = buildsToday(e) + 1;
@@ -534,6 +578,7 @@ note "failed: the worker stopped: $(tail -c 1500 /var/log/af-worker.log)"
       return {
         latest: a?.latest ? { ...a.latest, url: downloadUrl(app) } : null,
         packageId: a?.packageId || null,
+        source: a?.source || 'web',
         name: a?.name || null,
         themeColor: a?.themeColor || null,
         job: shown(last),
@@ -589,9 +634,28 @@ note "failed: the worker stopped: $(tail -c 1500 /var/log/af-worker.log)"
         let icon;
         try { icon = await fs.readFile(iconFile(job.slug)); } catch { icon = plainIcon(job.themeColor); }
         if (!key) { finish(job, false, { error: 'The app\'s signing key is missing.' }); await save(); return null; }
+        let project = null;
+        if (job.source === 'native') {
+          try { project = await nativeProject(await registry.get(job.slug) || {}); } catch (e) { finish(job, false, { error: e.message }); await save(); return null; }
+        }
         job.status = 'building';
         job.startedAt = iso();
         await save();
+        if (project) {
+          return {
+            id: job.id,
+            password: key.password,
+            files: project.files,
+            binary: { ...project.binary, 'keystore.p12': key.p12 },
+            // The project reads these (see eWATER's Android template); it doesn't choose them.
+            args: [`-PversionCode=${job.versionCode}`, `-PappId=${job.packageId}`, `-PappName=${job.name}`, `-PappHost=${job.host}`, `-PappSlug=${job.slug}`, `-PfactoryUrl=${cfg.publicUrl.replace(/\/$/, '')}`],
+            task: 'assembleRelease',
+            output: 'app/build/outputs/apk/release/app-release.apk',
+            minutes: NATIVE_BUILD_MINUTES - 3,
+            // Its own Gradle cache: a customer's build must not be able to change what the next build uses.
+            isolated: true,
+          };
+        }
         return {
           id: job.id,
           password: key.password,
