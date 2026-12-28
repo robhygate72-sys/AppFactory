@@ -381,7 +381,12 @@ Every live app has a **Share** button: on a phone it opens the phone's share she
 
 ## Claude and OpenAI
 
-App Factory is an MCP server, so it works with any AI tool that takes MCP connectors. The pages name two and give the steps for each: **Claude** (Settings → Connectors → Add custom connector) and **ChatGPT from OpenAI** (Settings → Apps & Connectors → Developer mode → Create, with OAuth). Each app has **Build with Claude** (opens Claude Code on the repo) and **Build it with OpenAI** (opens ChatGPT with a first message that tells it to use the connector). If `CONNECTOR_ALLOWED_HOSTS` is set, it must include `chatgpt.com` for ChatGPT to connect.
+App Factory is an MCP server, so it works with any AI tool that takes MCP connectors. It is also where people start. The sales page, the plans page and the dashboard all show the same steps (`startCards` in `src/views.js`): **Claude** (a link that opens its Add connector dialog with the address filled in), **ChatGPT** (Developer mode, then Plugins → + → an MCP app with OAuth) and **Codex or Claude Code** (a command to paste).
+
+**Connecting is the sign-up.** Someone new signs in with Google and sees one page: agree to the Terms, start the free plan (no card), and allow the AI. They go straight back to their chat, and the AI makes the app. Allow is a form with a CSRF token, so a link on another site can't start someone's week. Someone added to another person's app doesn't start a free plan by connecting.
+
+**The AI does the upgrading.** When the free plan has ended or a plan's limit stops a tool, the answer tells the AI to stop and gives the plans that lift it, each with its price and link (`/billing/start?plan=…`). `upgrade_plan` gives the same on request. The AI can't charge anyone: the person pays on Stripe's page. Someone with no plan stays connected, but only `whoami`, `upgrade_plan` and `send_feedback` answer. Someone already paying is sent to change the subscription they have, not to a second Checkout; for that to open on the right plan, turn on switching plans in Stripe → Settings → Billing → Customer portal, with both prices listed.
+ Each app has **Build with Claude** (opens Claude Code on the repo) and **Build it with OpenAI** (opens ChatGPT with a first message that tells it to use the connector). If `CONNECTOR_ALLOWED_HOSTS` is set, it must include `chatgpt.com` for ChatGPT to connect.
 
 `MARKETING_HOST` (for example `appfactory.build`) shows the sales home page on that address; add the address to App Factory's domains in Coolify. Every price on it is read from Stripe; with no plans set it says plans are on their way.
 

@@ -251,6 +251,34 @@ export function createBilling({ cfg, registry, fetchImpl = fetch, log = console,
       return record(user.email, s.subscription);
     },
 
+    // Someone already paying who picks a plan changes the subscription they have. A second
+    // Checkout would leave them paying for both. Returns null if they aren't paying.
+    async changeUrl(user, planId) {
+      const sub = (await registry.getUser(user.email))?.subscription;
+      if (!sub?.customer || !LIVE.has(sub.status)) return null;
+      const plan = planFor(planId);
+      if (!plan?.priceId) throw Object.assign(new Error('Choose one of the plans.'), { status: 400 });
+      if (plan.priceId !== sub.priceId) {
+        try {
+          const item = (await stripe('GET', `/subscriptions/${encodeURIComponent(sub.id)}`)).items?.data?.[0]?.id;
+          const s = await stripe('POST', '/billing_portal/sessions', {
+            customer: sub.customer,
+            return_url: `${cfg.publicUrl}/`,
+            'flow_data[type]': 'subscription_update_confirm',
+            'flow_data[subscription_update_confirm][subscription]': sub.id,
+            'flow_data[subscription_update_confirm][items][0][id]': item,
+            'flow_data[subscription_update_confirm][items][0][price]': plan.priceId,
+            'flow_data[subscription_update_confirm][items][0][quantity]': '1',
+          });
+          return s.url;
+        } catch (e) {
+          // Needs "customers can switch plans" on in Stripe's portal settings.
+          log.error?.(`[billing] ${user.email} could not be sent straight to the ${planId} change: ${e.message}`);
+        }
+      }
+      return api.portalUrl(user);
+    },
+
     // Stripe's own page for changing plan, updating a card or cancelling.
     async portalUrl(user) {
       const customer = (await registry.getUser(user.email))?.subscription?.customer;

@@ -296,8 +296,11 @@ test('pages: OpenAI beside Claude, a Share button, the plans\' limits, and the a
 
   // The sales page: both AIs, MCP explained, the plans with their limits, a share button.
   const landing = await asHost('appfactory.build', '/?ref=app-shop');
-  assert.match(landing, />Build it with Claude<\/a><a class="btn" href="[^"]*\/auth\/login\?ref=app-shop">Build it with OpenAI<\/a>/);
-  assert.match(landing, /Claude and ChatGPT both connect to it with an MCP connector/);
+  assert.match(landing, /href="https:\/\/claude\.ai\/customize\/connectors\?modal=add-custom-connector&amp;connectorName=AppFactory\.build&amp;connectorUrl=https%3A%2F%2Ffactory\.appfactory\.build%2Fmcp"[^>]*>Add to Claude<\/a>/, 'the address is filled in for them');
+  assert.match(landing, /href="#start-chatgpt">Add to ChatGPT<\/a>/);
+  assert.match(landing, /codex mcp add appfactory --url https:\/\/factory\.appfactory\.build\/mcp/);
+  assert.ok(landing.indexOf('id="start"') < landing.indexOf('id="what"'), 'connecting comes first');
+  assert.doesNotMatch(landing, /Name your app/);
   assert.match(landing, /£15/);
   assert.match(landing, /£35/);
   assert.match(landing, /Up to <b>2<\/b> apps/);
@@ -310,9 +313,9 @@ test('pages: OpenAI beside Claude, a Share button, the plans\' limits, and the a
   // The dashboard: OpenAI next to Claude on the app, MCP explained for both, Share.
   const home = await (await fetch(url, { headers: { cookie: session('rob@gmail.com') } })).text();
   assert.match(home, />Build with Claude<\/a>\s*<a class="btn" href="#connector">Build it with OpenAI<\/a>/, 'not connected yet: both lead to the steps');
-  assert.match(home, /<h3>Connect Claude or OpenAI<\/h3>/);
-  assert.match(home, /<b>ChatGPT \(OpenAI\):<\/b>/);
-  assert.match(home, /Both connect with an MCP connector/);
+  assert.match(home, /<h3>Connect your AI<\/h3>/);
+  assert.match(home, /<h3>ChatGPT<\/h3>/);
+  assert.match(home, /claude mcp add --transport http appfactory/);
   const { openaiLink } = await import('../src/views.js');
   assert.match(openaiLink({ slug: 'shop', name: 'Shop', url: 'https://shop.x' }, { cfg }), /^https:\/\/chatgpt\.com\/\?q=Use%20the%20.*connector/);
   assert.match(home, /data-url="https:\/\/shop\.apps\.appfactory\.build" data-title="Shop"/);

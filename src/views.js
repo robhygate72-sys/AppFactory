@@ -109,9 +109,17 @@ export function legalPage({ cfg, slug, user = null }) {
   });
 }
 
+const docLink = (slug, text) => `<a href="/${slug}" target="_blank" rel="noopener">${esc(text)}</a>`;
+// The two things everyone agrees to, on the Terms page and on the page that connects an AI.
+function termsTicks() {
+  const link = docLink;
+  return `<label style="font-weight:400;display:flex;gap:10px;align-items:flex-start"><input type="checkbox" name="agree" value="1" required style="width:auto;margin-top:4px"><span>I am 18 or over, and I agree to the ${link('terms', 'Terms of Service')}, the ${link('acceptable-use', 'Acceptable Use Policy')} and the ${link('privacy', 'Privacy Policy')}, including the ${link('data-processing', 'Data Processing Addendum')}.</span></label>
+<label style="font-weight:400;display:flex;gap:10px;align-items:flex-start"><input type="checkbox" name="start" value="1" required style="width:auto;margin-top:4px"><span>I ask ${esc(BRAND)} to start my service straight away. If I'm buying as a consumer and cancel within 14 days, I'll pay for the service I've had up to then.</span></label>`;
+}
+
 // Asked once of everyone before they use App Factory (and again when the Terms change).
 export function acceptPage({ user, cfg, next = '/', error, again = false }) {
-  const link = (slug, text) => `<a href="/${slug}" target="_blank" rel="noopener">${esc(text)}</a>`;
+  const link = docLink;
   return layout({
     title: 'Before you start',
     user,
@@ -126,8 +134,7 @@ export function acceptPage({ user, cfg, next = '/', error, again = false }) {
 </ul>
 ${error ? `<div class="err">${esc(error)}</div>` : ''}
 <form method="post" action="/terms/accept" style="margin-top:14px"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><input type="hidden" name="next" value="${esc(next)}">
-<label style="font-weight:400;display:flex;gap:10px;align-items:flex-start"><input type="checkbox" name="agree" value="1" required style="width:auto;margin-top:4px"><span>I am 18 or over, and I agree to the ${link('terms', 'Terms of Service')}, the ${link('acceptable-use', 'Acceptable Use Policy')} and the ${link('privacy', 'Privacy Policy')}, including the ${link('data-processing', 'Data Processing Addendum')}.</span></label>
-<label style="font-weight:400;display:flex;gap:10px;align-items:flex-start"><input type="checkbox" name="start" value="1" required style="width:auto;margin-top:4px"><span>I ask ${esc(BRAND)} to start my service straight away. If I'm buying as a consumer and cancel within 14 days, I'll pay for the service I've had up to then.</span></label>
+${termsTicks()}
 <div style="margin-top:16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><button>Agree and continue</button><span class="meta">Version ${esc(TERMS_VERSION)}</span></div></form>
 <form method="post" action="/auth/logout" style="margin-top:14px"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><button class="ghost small">Sign out instead</button></form></div>`,
   });
@@ -255,7 +262,7 @@ export function connectorBrief(cfg) {
   const url = `${cfg.publicUrl}/mcp`;
   return [
     `App Factory connector (MCP server): ${url}`,
-    `It signs me in with Google (OAuth), so there is no API key. If you don't have its tools (list_apps, read_file, write_files, get_build_status, get_app_logs), stop and tell me to add it as a custom connector with that address: in Claude, Settings → Connectors → Add custom connector; in ChatGPT, Settings → Apps & Connectors → turn on Developer mode → Create, and choose OAuth. Then I sign in with Google and tap Allow.`,
+    `It signs me in with Google (OAuth), so there is no API key. If you don't have its tools (list_apps, read_file, write_files, get_build_status, get_app_logs), stop and tell me to add it as a custom connector with that address: in Claude, open ${claudeAddLink(cfg)}; in ChatGPT, turn on Developer mode in Settings → Security and login, then Plugins → + → create an MCP app and choose OAuth. Then I sign in with Google and tap Allow.`,
   ].join('\n');
 }
 
@@ -672,48 +679,78 @@ function githubBox({ user, cfg, profile = {}, waiting = [] }) {
 }
 
 // How to connect an AI tool to App Factory: three steps until it's done, one line after.
-function connectorBox({ user, connector }) {
+// Claude's own "add this connector" link: opens its dialog with the name and address filled in.
+// https://claude.com/docs/connectors/building/directory-vs-custom
+export const claudeAddLink = (cfg) => `https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=${encodeURIComponent(cfg.orgName || 'App Factory')}&connectorUrl=${encodeURIComponent(`${cfg.publicUrl}/mcp`)}`;
+const FIRST_MESSAGE = (cfg) => `Use ${cfg.orgName || 'App Factory'} to build me an app that `;
+const copyBox = (text) => `<span class="cp"><code>${esc(text)}</code><button type="button" onclick="var b=this;navigator.clipboard&amp;&amp;navigator.clipboard.writeText(b.previousElementSibling.textContent).then(function(){b.textContent='Copied'})">Copy</button></span>`;
+
+const startCss = `.go{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:14px;margin:14px 0}.go>div{background:#fff;color:#0E1A2B;border:1px solid #DDE5EA;border-radius:14px;padding:18px;min-width:0}
+.go h3{margin:0 0 8px;font-size:18px}.go ol{margin:12px 0 0;padding-left:20px;color:#4A5A6E;font-size:15px;line-height:1.5}.go li{margin:6px 0}
+.cp{display:flex;gap:8px;align-items:center;margin:6px 0;max-width:100%}.cp code{flex:1;min-width:0;overflow-wrap:anywhere;background:#EEF3F6;color:#0E1A2B;border-radius:8px;padding:8px 10px;font-size:13px;user-select:all}
+.cp button{flex:none;background:#fff;color:#0E1A2B;border:1px solid #0E1A2B;border-radius:8px;padding:7px 12px;font:inherit;font-size:14px;font-weight:600;cursor:pointer}`;
+
+// How each AI is connected. The one set of steps used on the sales page, the plans page and
+// the dashboard. Signing in on the way is what makes the account.
+function startCards(cfg) {
+  const url = `${cfg.publicUrl}/mcp`;
+  const allow = 'Sign in with Google and tap <b>Allow</b>.';
+  return `<div class="go">
+<div id="start-claude"><h3>Claude</h3><a class="btn" href="${esc(claudeAddLink(cfg))}" target="_blank" rel="noopener">Add to Claude</a>
+<ol><li>The address is already filled in. Tap <b>Add</b>, then <b>Connect</b>.</li><li>${allow}</li></ol></div>
+<div id="start-chatgpt"><h3>ChatGPT</h3><a class="btn" href="https://chatgpt.com/plugins" target="_blank" rel="noopener">Open ChatGPT</a>
+<ol><li>First time only: turn on <b>Developer mode</b> in Settings → Security and login.</li><li>In Plugins, tap <b>+</b>, create an MCP app, choose <b>OAuth</b> and paste:${copyBox(url)}</li><li>${allow}</li></ol></div>
+<div id="start-codex"><h3>Codex or Claude Code</h3>
+<p style="margin:0;color:#4A5A6E;font-size:15px">Codex:</p>${copyBox(`codex mcp add appfactory --url ${url}`)}${copyBox('codex mcp login appfactory')}
+<p style="margin:10px 0 0;color:#4A5A6E;font-size:15px">Claude Code, then type <b>/mcp</b> to sign in:</p>${copyBox(`claude mcp add --transport http appfactory ${url}`)}
+<p style="margin:10px 0 0;color:#4A5A6E;font-size:15px">${allow}</p></div>
+</div>`;
+}
+
+function connectorBox({ user, connector, cfg }) {
   if (!connector) return '';
   const list = connector.connections || [];
-  const address = `<span class="copy"><code id="mcp-url">${esc(connector.url)}</code><button type="button" class="ghost small" onclick="navigator.clipboard&&navigator.clipboard.writeText(document.getElementById('mcp-url').textContent).then(()=>{this.textContent='Copied'})">Copy</button></span>`;
   if (!list.length) {
-    return `<div class="card setup" id="connector"><h3>Connect Claude or OpenAI</h3><span class="meta">Once, about a minute. Both connect with an MCP connector: then your AI can make and change your apps.</span>
-<ol class="steps">
-<li><span><b>Claude:</b> open <b>Settings → Connectors → Add custom connector</b>.<br><b>ChatGPT (OpenAI):</b> open <b>Settings → Apps &amp; Connectors</b>, turn on <b>Developer mode</b> under Advanced settings, then tap <b>Create</b> and choose <b>OAuth</b>.</span></li>
-<li><span>Paste this address: ${address}</span></li>
-<li><span>Sign in with Google and tap <b>Allow</b>.</span></li>
-</ol></div>`;
+    return `<style>${startCss}</style><div class="card setup" id="connector"><h3>Connect your AI</h3><span class="meta">Once, about a minute. After that you make and change your apps by asking in your AI chat.</span>
+${startCards(cfg)}
+<p style="margin:0">Then tell it what you want:</p>${copyBox(FIRST_MESSAGE(cfg))}
+<p class="meta" style="margin:8px 0 0">Another AI tool? Any that takes MCP connectors works, with this address:</p>${copyBox(connector.url)}</div>`;
   }
-  return `<details class="card slim" id="connector"><summary><span class="tick">✓</span> AI connected<span class="sp"></span><span class="meta">Manage</span></summary><div>
+  return `<style>${startCss}</style><details class="card slim" id="connector"><summary><span class="tick">✓</span> AI connected<span class="sp"></span><span class="meta">Manage</span></summary><div>
 ${list.map((c) => `<div class="meta"><b>${esc(c.client)}</b> since ${esc(String(c.since).slice(0, 10))}</div>`).join('')}
-<p class="meta" style="margin:8px 0">Your AI acts as you here. To connect another one (Claude, ChatGPT from OpenAI, or any tool that takes MCP connectors), add this address as a connector: ${address}</p>
-<form method="post" action="/connector/disconnect"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><button class="ghost small">Disconnect all</button></form></div>
+<p class="meta" style="margin:8px 0">Your AI acts as you here. To connect another one (Claude, ChatGPT, Codex, or any tool that takes MCP connectors), add this address as a connector:</p>${copyBox(connector.url)}
+<form method="post" action="/connector/disconnect" style="margin-top:10px"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><button class="ghost small">Disconnect all</button></form></div>
 </details>`;
 }
 
-// Shown when an AI tool asks to act as the signed-in person.
-export function connectPage({ user, cfg, request, q }) {
+// Shown when an AI tool asks to act as the signed-in person. For someone new it is also the
+// sign-up: the Terms (askTerms) and the start of the free plan (freeDays) are on it.
+export function connectPage({ user, cfg, request, q, error = '', askTerms = false, termsChanged = false, freeDays = 0, noPlan = false }) {
   const host = new URL(request.redirectUri).host;
   const keep = ['client_id', 'redirect_uri', 'response_type', 'code_challenge', 'code_challenge_method', 'state', 'scope', 'resource'];
   const hidden = keep.filter((k) => q[k] != null && q[k] !== '').map((k) => `<input type="hidden" name="${k}" value="${esc(q[k])}">`).join('');
   return layout({
     title: 'Connect an AI tool',
     user,
-    body: `<div class="center card"><h1>Connect ${esc(request.client.client_name)}?</h1>
-<p class="lead">It is asking to use App Factory as <b>${esc(user.email)}</b>.</p>
+    body: `<div class="card" style="max-width:520px;margin:4vh auto"><h1>Connect ${esc(request.client.client_name)}?</h1>
+<p class="lead" style="margin-bottom:12px">It is asking to use App Factory as <b>${esc(user.email)}</b>.</p>
+${error ? `<div class="err">${esc(error)}</div>` : ''}
+${freeDays ? `<div class="note" style="margin-bottom:12px"><b>This starts your free plan:</b> ${esc(freeDays)} days, one app, no card. After that your app stays online, but you need a paid plan to change it.</div>` : ''}
+${noPlan ? '<div class="note" style="margin-bottom:12px">You have no plan at the moment. Once connected, your AI can give you the link to choose one.</div>' : ''}
 <p style="margin:0 0 6px"><b>It will be able to:</b></p>
-<ul style="margin:0 0 12px 18px;padding:0;text-align:left">
+<ul style="margin:0 0 12px 18px;padding:0">
 <li>make new apps in your name</li>
 <li>read and change the code of apps you own or edit</li>
 <li>rebuild them, and read their build and app logs</li>
 <li>change who can open your apps, their settings, storage and review</li>
 <li>merge, publish or turn down changes waiting for review on apps you own</li>
 </ul>
-<p class="meta" style="text-align:left">It can't open paths without sign-in or remove apps. You'll be sent back to <b>${esc(host)}</b>. Only allow this if you just asked an AI tool to connect to App Factory. You can disconnect on the App Factory page at any time.</p>
-<form method="post" action="/oauth/authorize" style="margin-top:14px;display:flex;gap:10px;justify-content:center">
+<p class="meta">It can't open paths without sign-in or remove apps${cfg.allowGuests ? ', and it can never charge you' : ''}. You'll be sent back to <b>${esc(host)}</b>. Only allow this if you just asked an AI tool to connect to App Factory. You can disconnect on the App Factory page at any time.</p>
+<form method="post" action="/oauth/authorize" style="margin-top:14px">
 <input type="hidden" name="csrf" value="${esc(user.csrf)}">${hidden}
-<button name="decision" value="allow">Allow</button>
-<button name="decision" value="deny" class="ghost">Cancel</button>
+${askTerms ? `${termsChanged ? '<p><b>Our terms have changed.</b> Please agree to the new ones to carry on.</p>' : ''}<p class="meta" style="margin:0">You are responsible for your apps and everything in them, including code your AI writes. No illegal, harmful or deceptive apps: we can remove them and close the account.</p>${termsTicks()}` : ''}
+<div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap"><button name="decision" value="allow">${askTerms ? 'Agree and allow' : 'Allow'}</button>
+<button name="decision" value="deny" class="ghost" formnovalidate>Cancel</button></div>
 </form></div>`,
   });
 }
@@ -739,9 +776,9 @@ ${plan ? (plan.id === 'trial' && plan.free
 ${upsell && (editing.length || others.length) ? `<p class="lead">${editing.length ? `You can change ${editing.length === 1 ? esc(editing[0].name) : `${editing.length} apps`} with Claude or ChatGPT. ` : ''}${others.length ? 'Apps shared with you are under <b>Shared with you</b>.' : ''}</p>` : ''}
 ${notice ? `<div class="note" style="margin-bottom:14px">${esc(notice)}</div>` : ''}
 ${missing.length ? `<div class="err">App Factory isn't fully set up yet. Missing settings: ${missing.map(esc).join(', ')}.</div>` : ''}
-${connected ? '' : connectorBox({ user, connector })}
+${connected ? '' : connectorBox({ user, connector, cfg })}
 ${cfg.githubOptional ? '' : githubBox({ user, cfg, profile, waiting })}
-${upsell ? (error ? `<div class="err">${esc(error)}</div>` : '') : readOnly ? `${error ? `<div class="err">${esc(error)}</div>` : ''}<div class="note" style="margin-bottom:14px"><b>Your free plan has ended.</b> Your app stays online, but changes are switched off and new apps can't be made. <a href="/plans">Upgrade</a> to change it again.</div>` : `<details class="card new" id="new"${!mine.length || error || form.name ? ' open' : ''}><summary>New app</summary><form method="post" action="/apps" id="f">
+${upsell ? (error ? `<div class="err">${esc(error)}</div>` : '') : readOnly ? `${error ? `<div class="err">${esc(error)}</div>` : ''}<div class="note" style="margin-bottom:14px"><b>Your free plan has ended.</b> Your app stays online, but changes are switched off and new apps can't be made. <a href="/plans">Upgrade</a> to change it again.</div>` : `<details class="card new" id="new"${(!mine.length && (connected || !cfg.githubOptional)) || error || form.name ? ' open' : ''}><summary>New app</summary><form method="post" action="/apps" id="f">
 <input type="hidden" name="csrf" value="${esc(user.csrf)}">
 ${error ? `<div class="err">${esc(error)}</div>` : ''}
 <label for="name">Name</label>
@@ -761,12 +798,12 @@ n.addEventListener('input',up);up();
 <button type="button" class="tab" data-tab="others"${others.length ? '' : ' hidden'}>${upsell ? 'Shared with you' : "Others' apps"} <span class="n">${others.length}</span></button><span class="sp"></span>
 <input type="search" id="q" placeholder="Search apps" aria-label="Search apps" autocomplete="off"${apps.length > 5 ? '' : ' hidden'}></div>
 <section data-panel="mine"><h4 class="panel-title" hidden>Your apps</h4>
-${mine.length ? mine.map(card).join('') : editing.length ? '' : `<p class="meta">${upsell ? 'Nothing yet.' : 'None yet. Make your first one above.'}</p>`}
+${mine.length ? mine.map(card).join('') : editing.length ? '' : `<p class="meta">${upsell ? 'Nothing yet.' : cfg.githubOptional ? 'None yet. Ask your AI to make the first one.' : 'None yet. Make your first one above.'}</p>`}
 ${editing.length ? `<h4 class="panel-title" style="color:var(--ink)">Apps you can edit</h4>${editing.map(card).join('')}` : ''}</section>
 <section data-panel="others"><h4 class="panel-title" hidden>${upsell ? 'Shared with you' : "Others' apps"}</h4>
 ${others.map(card).join('')}</section>
 <p class="meta" id="none" hidden>No apps match your search.</p>
-<div style="margin-top:22px">${refCode && mine.length ? `<div class="card" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><div style="flex:1;min-width:200px"><b>Know someone with an app idea?</b></div>${shareBox({ url: `${siteOf(cfg)}/?ref=${encodeURIComponent(refCode)}`, title: BRAND, text: `I'm making web apps just by describing them to my AI, with ${BRAND}. It works with Claude and ChatGPT.`, label: `Share ${BRAND}` })}</div>` : ''}${upsell ? upsellCard(upsell, user) : ''}${connected ? connectorBox({ user, connector }) : ''}${cfg.githubOptional ? githubBox({ user, cfg, profile, waiting }) : ''}</div>
+<div style="margin-top:22px">${refCode && mine.length ? `<div class="card" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><div style="flex:1;min-width:200px"><b>Know someone with an app idea?</b></div>${shareBox({ url: `${siteOf(cfg)}/?ref=${encodeURIComponent(refCode)}`, title: BRAND, text: `I'm making web apps just by describing them to my AI, with ${BRAND}. It works with Claude and ChatGPT.`, label: `Share ${BRAND}` })}</div>` : ''}${upsell ? upsellCard(upsell, user) : ''}${connected ? connectorBox({ user, connector, cfg }) : ''}${cfg.githubOptional ? githubBox({ user, cfg, profile, waiting }) : ''}</div>
 <script>
 (function(){
 var S=sessionStorage,apps=[].slice.call(document.querySelectorAll('details.app')),tabs=[].slice.call(document.querySelectorAll('.tab')),panels=[].slice.call(document.querySelectorAll('[data-panel]')),q=document.getElementById('q'),none=document.getElementById('none');
@@ -1004,7 +1041,8 @@ const money = (p) => {
   }
 };
 const per = (p) => (p.interval ? ` / ${p.interval}` : '');
-const planName = (p) => (p.name || p.id).replace(/^./, (c) => c.toUpperCase());
+export const planPrice = (p) => (money(p) ? `${money(p)}${per(p)}` : '');
+export const planName = (p) => (p.name || p.id).replace(/^./, (c) => c.toUpperCase());
 
 // For someone added to others' apps but on no plan: what a plan gives them.
 function upsellCard({ plans = [], site = '' }, user) {
@@ -1057,8 +1095,9 @@ export function plansPage({ user, cfg, plans, chosen, error, trial = null, upgra
     title: 'Choose a plan',
     user,
     body: `<style>${planCss}</style><h1>${upgrade ? 'Upgrade' : 'Choose a plan'}, ${esc(user.name.split(' ')[0])}</h1>
-<p class="lead">You're signed in as <b>${esc(user.email)}</b>. ${upgrade ? 'Pick a plan to keep building. Your app stays exactly as it is.' : 'Pick a plan to start making apps.'} Payment is handled by Stripe, and you can change or cancel at any time.</p>
+<p class="lead">You're signed in as <b>${esc(user.email)}</b>. ${upgrade ? 'Pick a plan to keep building. Your app stays exactly as it is.' : trial ? 'Start free from your AI, or pick a plan now.' : 'Pick a plan to start making apps.'} Payment is handled by Stripe, and you can change or cancel at any time.</p>
 ${error ? `<div class="err">${esc(error)}</div>` : ''}
+${trial && cfg.githubOptional ? `<style>${startCss}</style><div class="card"><h2 style="margin:0 0 4px">Start in your AI</h2><p class="meta" style="margin:0">Connect it and your ${esc(trial.days)} free days start by themselves. No card, and nothing else to fill in here.</p>${startCards(cfg)}</div><h2>Or choose a plan first</h2>` : ''}
 ${plans.length ? `<div class="plans">${trial ? trialCard(trial, { csrf: user.csrf }) : ''}${planCards(plans, { action: (p) => `/billing/start?plan=${encodeURIComponent(p.id)}`, chosen })}${enterpriseCard()}</div>` : '<div class="card">Plans are being set up. Please check back soon.</div>'}
 ${LEGAL ? `<p class="meta">Your plan renews monthly until you cancel. ${legalLinks()}</p>` : ''}
 <p class="meta">Wrong account? <form method="post" action="/auth/logout" style="display:inline"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><button class="ghost small">Sign out</button></form></p>`,
@@ -1106,6 +1145,7 @@ section{padding:80px 0}h2{font-size:clamp(28px,4vw,40px);letter-spacing:-.8px;ma
 .feature svg{width:28px;height:28px;margin-bottom:8px;stroke:var(--amber-ink)}
 .dark{background:var(--navy);color:#fff}.dark .sub{color:#C9D6E6}
 ${planCss}.dark .plan{color:var(--ink)}
+${startCss}.go .btn{padding:10px 18px}.say{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px;margin-top:14px}.say p{margin:0 0 6px;font-weight:600}
 details{background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-bottom:10px}summary{font-weight:700;cursor:pointer}details p{margin:8px 0 0;color:var(--muted)}
 footer{padding:36px 0;color:var(--muted);font-size:14px;display:flex;gap:16px;flex-wrap:wrap;align-items:center}
 .ais{display:grid;grid-template-columns:1fr 1fr;gap:18px}.ai{background:#fff;border:1px solid var(--line);border-radius:16px;padding:24px}.ai h3{margin:0 0 8px;font-size:19px}.ai ol{margin:0 0 14px;padding-left:20px;color:var(--muted)}.ai .btn{padding:10px 16px}
@@ -1117,22 +1157,29 @@ footer{padding:36px 0;color:var(--muted);font-size:14px;display:flex;gap:16px;fl
 .mock .was{font-size:14px;color:var(--muted);text-decoration:line-through;text-decoration-color:#E0A0A0;margin:0 0 4px}
 .quote{font-size:clamp(20px,2.6vw,26px);line-height:1.4;max-width:820px;margin:0 auto;text-align:center;font-weight:600}.quote span{color:var(--amber)}
 nav .btn{white-space:nowrap}
+@media(max-width:560px){nav a.link{display:none}}
 @media(max-width:860px){.gains,.uses{grid-template-columns:1fr}.gain{padding:18px}.gain .big{font-size:24px}.use{padding:18px}}
 @media(max-width:860px){.hero-grid,.steps,.features,.ais{grid-template-columns:1fr}.mock{transform:none}section{padding:56px 0}}
 </style></head><body>
 <header class="hero"><div class="wrap">
-<nav><a class="brand" href="/">${icon ? `<img src="${icon}" alt="">` : ''}${name}</a><span class="sp"></span><a class="link" href="#what">What it does</a><a class="link" href="#plans">Plans</a><a class="btn ghost" href="${esc(login)}">Sign in</a></nav>
+<nav><a class="brand" href="/">${icon ? `<img src="${icon}" alt="">` : ''}${name}</a><span class="sp"></span><a class="link" href="#start">Start</a><a class="link" href="#plans">Plans</a><a class="btn ghost" href="${esc(login)}">Sign in</a></nav>
 <div class="hero-grid"><div>
 <h1>The app you keep wishing you had.<br><em>Built today.</em></h1>
 <p class="lead">The spreadsheet you email round, the paper form, the job you redo by hand every Friday. Describe it in a sentence, and your AI turns it into a real app that you and your team open on any phone. No developer, no waiting list, no IT ticket.</p>
-${trial ? `<p style="margin:0 0 16px"><a class="btn" href="${esc(`${f}/billing/start?plan=trial${r ? `&${r}` : ''}`)}">Try it free for ${esc(trial.days)} days, no card</a></p>` : ''}<div class="cta"><a class="btn" href="${esc(login)}">Build it with Claude</a><a class="btn" href="${esc(login)}">Build it with OpenAI</a><a class="btn ghost" href="#what">What it does</a></div>
-<p style="color:#C9D6E6;font-size:14px;margin:14px 0 0">Works with the AI you already use: Claude or ChatGPT. You connect it <a href="#ai" style="color:#fff">once</a>.</p>
+<div class="cta"><a class="btn" href="${esc(claudeAddLink(cfg))}" target="_blank" rel="noopener">Add to Claude</a><a class="btn" href="#start-chatgpt">Add to ChatGPT</a><a class="btn ghost" href="#start-codex">Codex or Claude Code</a></div>
+<p style="color:#C9D6E6;font-size:15px;margin:14px 0 0">${trial ? `Free for ${esc(trial.days)} days, no card. ` : ''}Connect it once, then just say what you want.</p>
 </div>
 <div class="mock" aria-hidden="true"><div class="bar"><i></i><i></i><i></i></div>
 <label>Before</label><p class="was">A stock sheet emailed round every Monday, three versions by Wednesday.</p>
 <label>You told your AI</label><div class="field">An app where each site enters its stock on a phone, and I see every site's totals, with a warning when something runs low.</div>
 <div class="live"><span class="dot"></span>Live today at stock-check.${esc(cfg.appsDomain || 'appfactory.build')}</div></div>
 </div></div></header>
+
+<section id="start"><div class="wrap">
+<h2>Start in the AI you already use</h2><p class="sub">Connect ${name} to it, sign in with Google, and say what you want. There is no separate sign-up${trial ? `, and your ${esc(trial.days)} free days start by themselves` : ''}.</p>
+${startCards(cfg)}
+<div class="say"><p>Then say what you want, in your own words:</p>${copyBox(FIRST_MESSAGE(cfg))}<span style="color:var(--muted);font-size:15px">Your AI names it, builds it, puts it online and gives you the link.</span></div>
+</div></section>
 
 <section id="what" style="background:#fff"><div class="wrap">
 <h2>What ${name} does</h2><p class="sub">You tell your AI (Claude or ChatGPT) what you want, in plain words. ${name} gives it everything it needs to build a real app for you, and then keeps that app running.</p>
@@ -1179,21 +1226,6 @@ ${db ? `<div><b>Remembers your data</b><span>Everything people enter is kept in 
 
 <section class="dark" style="padding:56px 0"><div class="wrap"><p class="quote">You already know what would make your week easier. <span>Now you can just have it.</span></p></div></section>
 
-<section id="how"><div class="wrap">
-<h2>From idea to live app in three steps</h2><p class="sub">No servers to set up, no code to write, no login pages to build.</p>
-<div class="steps">
-<div class="step"><b class="n">1</b><h3>Name your app</h3><p>Pick a name and say in a sentence what it's for. It gets its own web address and a private code repo straight away.</p></div>
-<div class="step"><b class="n">2</b><h3>Tell your AI what you want</h3><p>Connect Claude or ChatGPT (OpenAI) with an MCP connector, then describe the first screen in a chat. Your AI writes the code.</p></div>
-<div class="step"><b class="n">3</b><h3>It goes live</h3><p>Every change your AI saves is built and checked, and goes live about two minutes later. A change that fails its checks never replaces a working one.</p></div>
-</div></div></section>
-
-<section id="ai" style="padding-top:0"><div class="wrap">
-<h2>Works with Claude and with OpenAI</h2><p class="sub">${name} isn't tied to one AI. Claude and ChatGPT both connect to it with an MCP connector: a web address you give your AI once, so it can make your app, change it, build it and read its logs for you. Use whichever you already have, or both.</p>
-<div class="ais">
-<div class="ai"><h3>Claude</h3><ol><li>Settings → Connectors → Add custom connector.</li><li>Paste <b>${esc(f)}/mcp</b>.</li><li>Sign in with Google and tap Allow.</li></ol><a class="btn" href="${esc(login)}">Build it with Claude</a></div>
-<div class="ai"><h3>ChatGPT (OpenAI)</h3><ol><li>Settings → Apps &amp; Connectors → turn on Developer mode, then Create.</li><li>Paste <b>${esc(f)}/mcp</b> and choose OAuth.</li><li>Sign in with Google and tap Allow.</li></ol><a class="btn" href="${esc(login)}">Build it with OpenAI</a></div>
-</div></div></section>
-
 <section style="background:#fff"><div class="wrap">
 <h2>The technical bits, already done</h2><p class="sub">The parts that usually take a developer weeks are built in, so your AI spends its time on what your app is for.</p>
 <div class="features">
@@ -1209,18 +1241,19 @@ ${db ? '<div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="
 
 <section class="dark" id="plans"><div class="wrap">
 <h2>Plans</h2><p class="sub">Pick the plan that fits how many apps you want to run. Change or cancel any time.</p>
-${plans.length ? `<div class="plans">${trial ? trialCard(trial, { href: `${f}/billing/start?plan=trial${r ? `&${r}` : ''}` }) : ''}${planCards(plans, { action: (p) => `${f}/billing/start?plan=${encodeURIComponent(p.id)}${r ? `&${r}` : ''}`, cta: 'Start with' })}${enterpriseCard()}</div><p class="sub" style="font-size:14px;margin:0">Payments are handled securely by Stripe.</p>` : `<div class="plan" style="max-width:520px"><h3>Plans are on their way</h3><p class="plan-desc">Sign in now and you'll be able to choose one as soon as they open.</p><a class="btn" href="${esc(login)}">Sign in</a></div>`}
+${plans.length ? `<div class="plans">${trial ? trialCard(trial, { href: '#start' }) : ''}${planCards(plans, { action: (p) => `${f}/billing/start?plan=${encodeURIComponent(p.id)}${r ? `&${r}` : ''}`, cta: 'Start with' })}${enterpriseCard()}</div><p class="sub" style="font-size:14px;margin:0">Payments are handled securely by Stripe.</p>` : `<div class="plan" style="max-width:520px"><h3>Plans are on their way</h3><p class="plan-desc">Sign in now and you'll be able to choose one as soon as they open.</p><a class="btn" href="${esc(login)}">Sign in</a></div>`}
 </div></section>
 
 <section><div class="wrap" style="max-width:820px">
 <h2>Questions</h2>
 <details><summary>Do I need to know how to code?</summary><p>No. You describe what you want in plain words and your AI writes the code. If you do code, the repo is yours to work in directly.</p></details>
 <details><summary>What if it isn't quite right?</summary><p>Tell your AI what to change, the way you'd tell a colleague: "make the buttons bigger", "add a column for the supplier", "email me when stock is low". It changes the app and it's live a couple of minutes later. If a change breaks something, the working version stays live.</p></details>
-<details><summary>Which AI can I use?</summary><p>Claude, or ChatGPT from OpenAI. Both connect to ${name} with an MCP connector, which you add once in the AI's settings. Any other AI tool that takes MCP connectors works the same way. You pay your AI provider separately; custom connectors need one of their paid plans.</p></details>
-<details><summary>What do I need besides a plan?</summary><p>A Google account to sign in, and Claude or ChatGPT to build with. A free GitHub account is needed only to create apps from the website or to work in the code yourself.</p></details>
+<details><summary>Which AI can I use?</summary><p>Claude, or ChatGPT from OpenAI. Both connect to ${name} with an MCP connector, which you add once in the AI's settings. Codex, Claude Code and any other AI tool that takes MCP connectors work the same way. You pay your AI provider separately. Claude lets you add a connector on its free plan; ChatGPT needs one of its paid plans.</p></details>
+<details><summary>What do I need besides a plan?</summary><p>A Google account to sign in, and an AI to build with. A free GitHub account is needed only if you want to work in the code yourself.</p></details>
 <details><summary>What are the limits?</summary><p>Each plan sets how many apps you can have, and how much memory, processor time, database space, visits a month and how many builds a day each one gets. Starter apps go to sleep when nobody is using them and wake on the next visit; Pro apps are always on and can use your own domain. The plans above list them. If an app outgrows Starter, moving to Pro raises its limits within a few minutes.</p></details>
 <details><summary>What is the "Built with" line?</summary><p>On Starter, a small grey line at the top of your apps says "Built with ${name}". Pro turns it off.</p></details>
 <details><summary>Who can see my apps?</summary><p>A new app opens for you alone. You can add named people, or make it public for anyone on the web.</p></details>
+<details><summary>How do I upgrade?</summary><p>Ask your AI. When you reach a limit${trial ? ' or your free days end' : ''}, it tells you which plan you need and gives you the link. You pay on Stripe's page, then tell it to carry on. Your AI can't charge you itself.</p></details>
 ${trial ? `<details><summary>Is there a free plan?</summary><p>Yes: ${esc(trial.days)} days with one small app, and no card needed. After that your app stays online, but it can't be changed unless you upgrade, and we'll email you now and then to remind you. One free plan per account.</p></details>` : ''}
 <details><summary>Can I cancel?</summary><p>Yes, any time, from Manage billing. When your plan ends you can no longer change your apps${pauseDays ? `, and after ${pauseDays} days they are paused. They are kept for at least 90 days: choose a plan again and they start within a few minutes` : ''}.</p></details>
 </div></section>
