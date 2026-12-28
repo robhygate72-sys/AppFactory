@@ -26,6 +26,11 @@ export const ENV_RESERVED = (k) => ['DATABASE_URL', 'PORT', 'HOST', 'HOSTNAME', 
 
 class ToolError extends Error {}
 const fail = (message) => { throw new ToolError(message); };
+// Stopped by a plan's limit. `owner` is whose plan it is: the answer then carries the links
+// that lift it (see upgradeText).
+const failLimit = (message, owner) => { throw Object.assign(new ToolError(message), { upgradeFor: owner }); };
+// An action's { error }, passed on; { upgrade } on it means a plan's limit refused it.
+const refuse = (r, owner) => (r.upgrade ? failLimit(r.error, owner) : fail(r.error));
 
 // A path inside the repo: no leading slash, no "..", nothing under .git, and no GitHub
 // Actions workflows (apps are built by App Factory; workflows would run on the organisation).
@@ -66,6 +71,11 @@ const obj = (properties, required = []) => ({ type: 'object', properties, requir
 
 const TOOLS = [
   { name: 'whoami', title: 'Who am I', read: true, description: 'Who the connector is acting as, whether they are an App Factory admin, and whether they have connected GitHub.', inputSchema: obj({}) },
+  {
+    name: 'upgrade_plan', title: 'Upgrade the plan', read: true, plans: true,
+    description: 'The plans that would give this person more than they have now, with each price and the link to buy it. Use it when they ask about plans or prices, when a limit or the end of the free plan stops you, or when what they want needs a bigger plan. It charges nothing: the person opens the link and pays on Stripe\'s page. Give them the link as it is, then wait for them to say they have paid and call whoami to check.',
+    inputSchema: obj({}),
+  },
   { name: 'list_guidance', title: 'Guardrails and templates', read: true, description: 'What eWATER\'s admins ask every AI to follow here. Guardrails are rules: read each one with read_guidance before changing any code (saving is refused until you have). Templates are repos of patterns and examples to copy from; this lists their files.', inputSchema: obj({}) },
   { name: 'read_guidance', title: 'Read a guardrail or template file', read: true, description: 'The text of one guardrail, or of one file from a template repo.', inputSchema: obj({ guardrail: str('A guardrail\'s name, as list_guidance gives it, e.g. "data-rules.md".'), template: str('A template repo\'s id, as list_guidance gives it.'), path: str('With "template": the file\'s path inside that repo.') }) },
   { name: 'list_apps', title: 'List apps', read: true, description: 'The App Factory apps this person can see, with each app\'s web address, state and their role on it.', inputSchema: obj({}) },
@@ -187,6 +197,10 @@ Android: build_android_app makes an APK that opens the app full screen (plans th
 
 The connector acts as the signed-in person. Opening paths that skip sign-in, buying a domain name and removing an app are done by a person on the App Factory website. Everything else on an app's card can be done here: create_app takes who can open it, editors, review, shared storage and an own web address in one call.`;
 
+// Added where App Factory sells plans, so that the AI is where people start and upgrade.
+const START_INSTRUCTIONS = `Starting: the person signed up by connecting you, so everything happens in this chat. Don't send them to the website to make an app. If they haven't said what they want, ask in one question. Then choose a short name yourself, call create_app, and build a first working version before asking for more detail. Give them the app's web address as soon as it is live.`;
+const PLAN_INSTRUCTIONS = `Upgrading: you are how people upgrade. When a tool says the free plan has ended or a plan's limit stopped it, stop that piece of work. Say plainly what stopped it, which plan lifts it and what that costs, and give the link from the answer (or from upgrade_plan). Don't retry, and don't offer a way round the limit. When they say they have paid, call whoami to check, then carry on where you stopped. If the free plan has 2 days or fewer left, say so once in the chat, with the price of carrying on. Otherwise don't bring plans up unless asked. Never say anything about price or limits that a tool hasn't told you.`;
+
 // A tool that answers with something other than one block of JSON text (an image) puts
 // its content blocks under this key.
 const RAW = Symbol('raw content');
@@ -197,7 +211,7 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
   // and offers "public" as a choice of who can open an app only where PUBLIC_APPS is on.
   const org = cfg.orgName || 'eWATER';
   const brand = (t) => (org === 'eWATER' ? t : t.replaceAll('eWATER', org));
-  const toolDefs = TOOLS.map((t) => {
+  const toolDefs = TOOLS.filter((t) => !t.plans || cfg.allowGuests).map(({ plans, ...t }) => {
     const d = JSON.parse(brand(JSON.stringify(t)));
     if (d.name === 'create_app' && cfg.publicApps) d.inputSchema.properties.who_can_open.enum = ['all', 'selected', 'owner', 'public'];
     if (d.name === 'set_access' && cfg.publicApps) {
@@ -206,6 +220,7 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
     }
     return d;
   });
+  const instructions = brand(cfg.allowGuests ? `${START_INSTRUCTIONS}\n\n${INSTRUCTIONS}\n\n${PLAN_INSTRUCTIONS}` : INSTRUCTIONS);
   const calls = new Map(); // email -> recent call times
   // Which guardrails (and which version of each) a person's AI has read. Saving code is
   // refused until it has read them all as they stand now. Kept in memory, so after a
@@ -364,7 +379,37 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
     };
   }
 
+  // How the free plan stands, for the AI to pass on. undefined: not on it.
+  async function freePlan(email) {
+    const o = await ops.upgradeOptions?.(email);
+    if (!o?.free) return undefined;
+    return { days_left: o.free.daysLeft, ends: o.free.endsAt.slice(0, 10), after_that: 'The app stays online but can\'t be changed until they upgrade (upgrade_plan has the prices and links).' };
+  }
+  // What to tell someone a plan's limit has stopped, links included.
+  async function upgradeText(owner, user) {
+    const o = await Promise.resolve(ops.upgradeOptions?.(owner)).catch(() => null);
+    if (!o) return '';
+    if (owner !== user.email) return ` This is ${owner}'s plan, so only they can upgrade it: tell the person to ask them.`;
+    const list = o.plans.map((p) => `${p.name}${p.price ? `, ${p.price}` : ''}: ${p.link}`);
+    if (o.freeOffer) list.unshift(`Free for ${o.freeOffer.days} days, no card: ${o.freeOffer.link}`);
+    if (!list.length) return o.current ? ' They are already on the biggest plan. For more, offer to send an enterprise enquiry with send_feedback.' : ` The plans are at ${o.all}.`;
+    return ` Stop here and give the person the link to upgrade. ${list.join(' | ')} | All plans: ${o.all}. When they say it is done, call whoami to check and carry on.`;
+  }
+
   const tools = {
+    async upgrade_plan(user) {
+      const o = await ops.upgradeOptions?.(user.email);
+      if (!o) return { plan: null, note: 'This person isn\'t on a plan here, so there is nothing to upgrade.' };
+      return {
+        current_plan: o.current ? (o.current === 'trial' ? 'free' : o.current) : 'none',
+        free_plan: await freePlan(user.email),
+        ...(o.freeOffer ? { free_plan_offer: { days: o.freeOffer.days, card_needed: false, link: o.freeOffer.link } } : {}),
+        upgrades: o.plans.map((p) => ({ plan: p.name, price: p.price || 'shown at checkout', link: p.link, includes: planSummary({ ...p.limits, plan: p.plan }) })),
+        all_plans: o.all,
+        next: o.plans.length ? 'Recommend the smallest plan that does what they want, and give its link. They sign in with the same Google account and pay on Stripe\'s page. When they say it is done, call whoami to check.' : 'They are already on the biggest plan. For more than it allows, offer to send an enterprise enquiry with send_feedback.',
+      };
+    },
+
     async whoami(user) {
       const profile = (await registry.getUser(user.email)) || {};
       return {
@@ -374,6 +419,8 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
         max_apps: ops.maxApps ? ops.maxApps(user) : user.isAdmin ? null : cfg.maxAppsPerUser,
         ...(ops.limits?.forEmail(user.email).kind === 'plan' ? { plan: planSummary(ops.limits.forEmail(user.email), user.email) } : {}),
         ...(user.isAdmin && ops.requests ? { customer_requests: ops.requests.counts() } : {}),
+        free_plan: await freePlan(user.email),
+        ...(user.guest ? { plan: 'none', next: 'They have no plan, so nothing can be made or changed. Call upgrade_plan for the links.' } : {}),
         app_factory: cfg.publicUrl,
       };
     },
@@ -447,7 +494,7 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
     async create_app(user, { name, description, who_can_open, people, editors: editorEmails, review_before_live, shared_storage, own_web_address }) {
       const list = (v) => (Array.isArray(v) ? v : typeof v === 'string' && v ? v.split(/[\s,;]+/) : []).map((e) => String(e).trim()).filter(Boolean);
       const r = await ops.create(user, { name, description }, { requireGithub: false });
-      if (r.error) fail(r.error);
+      if (r.error) refuse(r, user.email);
       const app = r.app;
       // Everything else asked for: done now where it can be, the rest as soon as setup finishes.
       // A setting that is refused doesn't undo the app; the answer says what didn't happen.
@@ -483,6 +530,7 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
         ...summary(app, user),
         ...(Object.keys(done).length ? { configured: done } : {}),
         ...(problems.length ? { not_done: problems } : {}),
+        free_plan: await freePlan(user.email),
         next: 'Setting up takes a few minutes. Call get_app until state is "ready", then read APP.md and CLAUDE.md. Settings (environment variables such as API keys) can be set with set_setting once it is ready.',
       };
     },
@@ -502,6 +550,7 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
       if (app.quota?.storageOver) out.database = 'Read-only: it is over the space its plan allows. Remove data, or the owner moves to a bigger plan.';
       const l = ops.limits?.forApp(app);
       if (l?.kind === 'plan') out.plan_limits = planSummary(l, app.createdBy);
+      if (app.createdBy === user.email) out.free_plan = await freePlan(user.email);
       if (app.status === 'queued' && app.checkNote) out.note = `${app.checkNote}. Builds run one at a time; ask again in a minute.`;
       if (editors.canEdit(app, user)) {
         out.repo = `${owner}/${app.repo}`;
@@ -584,12 +633,12 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
       const branch = await workBranch(app, user);
       // The owner's plan: a paused app takes no changes; a save to main starts a build, so
       // it counts against the day's builds; and the code has a size it may not pass.
-      if (app.suspended) fail(`${app.name} is paused: ${app.suspended.reason}. It can be changed again once ${app.createdBy} has a plan.`);
+      if (app.suspended) failLimit(`${app.name} is paused: ${app.suspended.reason}. It can be changed again once ${app.createdBy} has a plan.`, app.createdBy);
       const lim = ops.limits?.forApp(app);
       if (lim) {
         const over = branch === 'main' ? ops.limits.buildRefusal(app) : null;
-        if (over) fail(`Not saved. ${over} Tell the person; don't retry until then.`);
-        if (lim.repoMb != null && app.usage?.repoKb > lim.repoMb * 1024 && files.length) fail(`Not saved. ${app.name}'s code is ${Math.round(app.usage.repoKb / 1024)} MB, over the ${lim.repoMb} MB its plan allows. Delete files it doesn't need (large pictures, data, build output) in a change that only deletes, then save again.`);
+        if (over) failLimit(`Not saved. ${over} Tell the person; don't retry until then.`, app.createdBy);
+        if (lim.repoMb != null && app.usage?.repoKb > lim.repoMb * 1024 && files.length) failLimit(`Not saved. ${app.name}'s code is ${Math.round(app.usage.repoKb / 1024)} MB, over the ${lim.repoMb} MB its plan allows. Delete files it doesn't need (large pictures, data, build output) in a change that only deletes, then save again.`, app.createdBy);
       }
       let standing = { behind: 0 };
       if (branch !== 'main') {
@@ -638,7 +687,7 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
     async deploy(user, { app: slug }) {
       const app = await find(user, slug, 'edit');
       const r = ops.redeploy(app);
-      if (r.error) fail(r.error);
+      if (r.error) refuse(r, app.createdBy);
       return { app: app.slug, started: true, next: 'Call get_build_status, and get_app until state is "ready".' };
     },
 
@@ -762,7 +811,7 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
     async set_access(user, { app: slug, mode, emails }) {
       const app = await find(user, slug, 'manage');
       const r = await ops.setAccess(app, user, mode, Array.isArray(emails) ? emails.join(',') : emails);
-      if (r.error) fail(r.error);
+      if (r.error) refuse(r, app.createdBy);
       return {
         app: app.slug,
         who_can_open: accessMode(app),
@@ -775,7 +824,7 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
     async add_editor(user, { app: slug, email }) {
       const app = await find(user, slug, 'manage');
       const r = await ops.addEditor(app, user, email);
-      if (r.error) fail(r.error);
+      if (r.error) refuse(r, app.createdBy);
       const to = String(email).trim().toLowerCase();
       return {
         app: app.slug,
@@ -795,7 +844,7 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
     async set_own_web_address(user, { app: slug, domain }) {
       const app = await find(user, slug, 'manage');
       const r = await ops.setDomain(app, user, domain);
-      if (r.error) fail(r.error);
+      if (r.error) refuse(r, app.createdBy);
       return { app: app.slug, own_web_address: r.host ? `https://${r.host}` : null, note: r.note || (r.host ? 'It points here and works now.' : 'Back to its own address only.') };
     },
 
@@ -812,7 +861,7 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
     async build_android_app(user, { app: slug, name, theme_color: themeColor, source }) {
       const app = await find(user, slug, 'manage');
       const r = await ops.android.build(app, user, { name, themeColor, source });
-      if (r.error) fail(r.error);
+      if (r.error) refuse(r, app.createdBy);
       return { app: app.slug, ...r.job, icon: r.icon ? `the app's own ${r.icon}` : 'a plain tile in the colour (the app serves no /icon-512.png)', next: 'A build server is being started for this build. Call get_android_app in about 5 minutes, and again until state is "done".' };
     },
     async get_android_app(user, { app: slug }) {
@@ -972,7 +1021,11 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
     if (!fn) return { isError: true, content: [{ type: 'text', text: `There is no tool called "${name}".` }] };
     // The free plan has ended: the AI can look at the app but change nothing (sending a request for help is still fine).
     if (user.readOnly && !toolDefs.find((t) => t.name === name)?.read && name !== 'send_feedback') {
-      return { isError: true, content: [{ type: 'text', text: `The person's free plan has ended, so their app can be read but not changed, and no new apps can be made. The app stays online. Tell them to upgrade at ${cfg.publicUrl}/plans to change it again.` }] };
+      return { isError: true, content: [{ type: 'text', text: `The person's free plan has ended, so their app can be read but not changed, and no new apps can be made. The app stays online.${(await upgradeText(user.email, user)) || ` Tell them to upgrade at ${cfg.publicUrl}/plans to change it again.`}` }] };
+    }
+    // No plan at all: the AI can say so and hand over the links, nothing else.
+    if (user.guest && !['whoami', 'upgrade_plan', 'send_feedback'].includes(name)) {
+      return { isError: true, content: [{ type: 'text', text: `${user.email} has no plan at the moment, so no apps can be seen, made or changed here. Nothing has been deleted.${await upgradeText(user.email, user)}` }] };
     }
     try {
       throttle(user.email);
@@ -982,7 +1035,8 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
       return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
     } catch (e) {
       if (!(e instanceof ToolError)) log.error?.(`[connector] ${name}: ${e.stack || e.message}`);
-      return { isError: true, content: [{ type: 'text', text: e instanceof ToolError ? e.message : `That didn't work: ${redact(e.message)}` }] };
+      const more = e.upgradeFor ? await upgradeText(e.upgradeFor, user) : '';
+      return { isError: true, content: [{ type: 'text', text: e instanceof ToolError ? `${e.message}${more}` : `That didn't work: ${redact(e.message)}` }] };
     }
   }
 
@@ -998,7 +1052,7 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
           protocolVersion: PROTOCOLS.includes(asked) ? asked : PROTOCOLS[1],
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'ewater-app-factory', title: `${org} App Factory`, version: VERSION },
-          instructions: brand(INSTRUCTIONS),
+          instructions,
         });
       }
       case 'ping':

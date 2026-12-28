@@ -533,7 +533,7 @@ note "failed: the worker stopped: $(tail -c 1500 /var/log/af-worker.log)"
       if (!native && (!app.coolifyUuid || app.status !== 'ready')) return { error: `${app.name} has to be live first: the Android app opens the web app.` };
       if (app.suspended) return { error: `${app.name} is paused, so it can't be built.` };
       const why = this.refusal(app);
-      if (why) return { error: `${app.name}: ${why}.` };
+      if (why) return { error: `${app.name}: ${why}.`, upgrade: true };
       if (jobsOf(app.slug).some(isActive)) return { error: `${app.name}: an Android build is already running. It takes a few minutes.` };
       const colour = String(themeColor || app.android?.themeColor || '#0E1A2B').trim();
       if (!COLOR_RE.test(colour)) return { error: 'The colour must look like #0E1A2B (a # and six letters or digits).' };

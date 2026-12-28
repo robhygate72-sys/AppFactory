@@ -12,7 +12,7 @@ import { createGitHub } from './github.js';
 import { createCoolify } from './coolify.js';
 import { createRegistry } from './registry.js';
 import { createProvisioner, toSlug, validateSlug, isActive } from './provision.js';
-import { secretsPage, helpPage, loginPage, homePage, adminPage, usersPage, errorPage, nativeLoginPage, connectPage, guidancePage, setBrand, plansPage, landingPage, limitsPage, legalPage, acceptPage } from './views.js';
+import { secretsPage, helpPage, loginPage, homePage, adminPage, usersPage, errorPage, nativeLoginPage, connectPage, guidancePage, setBrand, plansPage, planName, planPrice, landingPage, limitsPage, legalPage, acceptPage } from './views.js';
 import { createLimits, FIELDS } from './limits.js';
 import { createTickets, KINDS as REQUEST_KINDS, STATUSES as REQUEST_STATUSES } from './tickets.js';
 import { createBuildQueue } from './queue.js';
@@ -318,6 +318,24 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       setStatus: (id, status) => tickets.setStatus(id, status),
     },
     // The connector works only for people who have agreed to the Terms (where they apply).
+    // The plans that would give this person more than they have now, each with the link that
+    // buys it: for their AI to hand over when a limit stops it. null: not on plans at all.
+    async upgradeOptions(email) {
+      const l = limits.forEmail(email);
+      if (!billing.enabled() || l.kind === 'admin' || l.kind === 'invited') return null;
+      const paid = l.kind === 'plan' && l.plan !== 'trial' ? l : null;
+      const link = (id) => `${cfg.publicUrl}/billing/start?plan=${encodeURIComponent(id)}`;
+      const plans = (await withTimeout(shownPlans(), 8000).catch(() => []))
+        .filter((x) => x.id !== paid?.plan && (!paid || (x.limits.priority ?? 0) > (paid.priority ?? 0)))
+        .map((x) => ({ plan: x.id, name: planName(x), price: planPrice(x), limits: x.limits, link: link(x.id) }));
+      return {
+        current: l.plan || null,
+        free: billing.freeStatus(email),
+        freeOffer: l.kind === 'none' && (await billing.trialAllowed(email)) ? { days: billing.trialDays(), link: link('trial') } : null,
+        plans,
+        all: `${cfg.publicUrl}/plans`,
+      };
+    },
     termsOk: async (email) => !cfg.requireTerms || hasAccepted(await registry.getUser(email)),
     // For get_factory_status: the setup checks an admin would read on /admin.
     async factoryChecks() {
@@ -340,7 +358,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       if (provisioner.isRunning(app.slug)) return { error: `${app.name}: a build or check is already running. Try again when it has finished.` };
       if (app.suspended) return { error: `${app.name} is paused: ${app.suspended.reason}. It starts again when the owner has a plan.` };
       const over = limits.buildRefusal(app);
-      if (over) return { error: `${app.name}: ${over}` };
+      if (over) return { error: `${app.name}: ${over}`, upgrade: true };
       provisioner.run(app, { rebuild: true }); // rebuilds, then re-checks before marking it live
       return {};
     },
@@ -437,8 +455,8 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       if (parsed.error) return { error: `${app.name}: ${parsed.error}` };
       const emails = parsed.emails.filter((e) => e !== app.createdBy);
       const l = limits.forApp(app);
-      if (parsed.mode === 'public' && !l.publicApps) return { error: `${app.name}: this plan doesn't include public apps.` };
-      if (l.viewersPerApp != null && emails.length > l.viewersPerApp) return { error: `${app.name}: this plan lets you choose up to ${l.viewersPerApp} people for an app, and that is ${emails.length}.${l.plan === 'starter' ? ' Pro allows more.' : ''}` };
+      if (parsed.mode === 'public' && !l.publicApps) return { error: `${app.name}: this plan doesn't include public apps.`, upgrade: true };
+      if (l.viewersPerApp != null && emails.length > l.viewersPerApp) return { error: `${app.name}: this plan lets you choose up to ${l.viewersPerApp} people for an app, and that is ${emails.length}.${l.plan === 'starter' ? ' Pro allows more.' : ''}`, upgrade: true };
       const before = app.access?.mode === 'selected' ? app.access.emails || [] : [];
       // "Selected people" with only the owner listed is the same as "Only me".
       app.access = { mode: parsed.mode === 'selected' && !emails.length ? 'owner' : parsed.mode, emails, by: user.email, at: new Date().toISOString() };
@@ -450,7 +468,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     async addEditor(app, user, email) {
       const el = limits.forApp(app).editorsPerApp;
       if (el != null && (app.editors || []).length >= el) {
-        return { error: `${app.name}: this plan allows ${el} editor${el === 1 ? '' : 's'} for an app.${limits.forApp(app).plan === 'starter' ? ' Pro allows more.' : ''}` };
+        return { error: `${app.name}: this plan allows ${el} editor${el === 1 ? '' : 's'} for an app.${limits.forApp(app).plan === 'starter' ? ' Pro allows more.' : ''}`, upgrade: true };
       }
       const err = await editors.add(app, email, user);
       if (err) return { error: `${app.name}: ${err}` };
@@ -465,7 +483,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     async setDomain(app, user, domain) {
       const parsed = parseDomain(domain, cfg);
       if (parsed.error) return { error: `${app.name}: ${parsed.error}` };
-      if (parsed.host && !limits.forApp(app).customDomains) return { error: `${app.name}: an own web address is part of Pro.` };
+      if (parsed.host && !limits.forApp(app).customDomains) return { error: `${app.name}: an own web address is part of Pro.`, upgrade: true };
       if (app.domain?.bought && parsed.host !== app.domain.host) return { error: `${app.name}: ${app.domain.host} was bought here and is paid for yearly. To stop it, cancel it under Billing.` };
       const taken = parsed.host ? registry.forDomain?.(parsed.host) : null;
       if (taken && taken.slug !== app.slug) return { error: `${app.name}: ${parsed.host} is already used by another app.` };
@@ -548,7 +566,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     const all = await registry.all();
     const limit = maxApps(user);
     if (limit !== null && all.filter((a) => a.createdBy === user.email).length >= limit) {
-      return fail(limit ? `Your plan allows ${limit} app${limit === 1 ? '' : 's'}, and you have that many. Remove one you no longer need${billing.enabled() ? ', or move to a bigger plan' : ''}.` : `Choose a plan to start making apps${cfg.marketingHost ? `: https://${cfg.marketingHost}` : ''}.`);
+      return { upgrade: true, error: limit ? `Your plan allows ${limit} app${limit === 1 ? '' : 's'}, and you have that many. Remove one you no longer need${billing.enabled() ? ', or move to a bigger plan' : ''}.` : `Choose a plan to start making apps${cfg.marketingHost ? `: https://${cfg.marketingHost}` : ''}.` };
     }
     // Is there room on the server for one more app of this plan?
     if (onPlan(user.email)) {
@@ -701,6 +719,48 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       checks.template = e.message;
     }
     return checks;
+  }
+
+  async function connectTool(req, res, user, url) {
+    let q = Object.fromEntries(url.searchParams);
+    if (req.method === 'POST') {
+      q = await readForm(req);
+      if (q.csrf !== user.csrf) return sendError(res, user, 'Expired form', 'That page was out of date. Go back, refresh and try again.', 403);
+    }
+    const request = await oauth.checkAuthorize(q);
+    if (request.fatal) return sendError(res, user, 'Can\'t connect', request.fatal, 400);
+    if (request.redirect) return redirect(res, request.redirect);
+    activity.seen(user.email, user.name).catch(() => {});
+    const person = (await registry.getUser(user.email)) || {};
+    const askTerms = cfg.requireTerms && !hasAccepted(person);
+    // Only a guest's free plan starts here: someone added to another person's app may be
+    // connecting to work on that, and shouldn't have their week used up by it.
+    const startsFree = !!user.guest && (await billing.trialAllowed(user.email));
+    const show = (status, error) => send(res, status, connectPage({ user, cfg, request, q, error, askTerms, termsChanged: !!person.terms, freeDays: startsFree ? billing.trialDays() : 0, noPlan: !!user.guest && !startsFree }), { 'cache-control': 'no-store' });
+    if (req.method === 'GET') return show(200);
+    if (q.decision !== 'allow') return redirect(res, oauth.deny(request));
+    if (askTerms && (q.agree !== '1' || q.start !== '1')) return show(400, 'Tick both boxes to carry on.');
+    if (startsFree) {
+      const full = await limits.roomRefusal(limits.ofPlan('trial').memoryMb);
+      if (full) {
+        (deps.log || console).error?.(`[capacity] ${user.email} could not start the free plan: ${full}`);
+        return show(503, 'We\'re full right now, so new accounts are paused for a short while. Please try again soon.');
+      }
+    }
+    if (askTerms) await acceptTerms(user.email);
+    if (startsFree) {
+      try {
+        await billing.startFree(user.email);
+      } catch (e) {
+        if (!billing.isMember(user.email)) return show(e.status || 502, e.message); // else Allow was tapped twice
+      }
+    }
+    return redirect(res, oauth.approve(request, user));
+  }
+
+  async function acceptTerms(email) {
+    await registry.putUser(email, { ...((await registry.getUser(email)) || {}), terms: { version: TERMS_VERSION, at: new Date().toISOString(), startNow: true } });
+    (deps.log || console).info?.(`[terms] ${email} agreed to version ${TERMS_VERSION}`);
   }
 
   async function handle(req, res) {
@@ -938,6 +998,11 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       return redirect(res, '/');
     }
 
+    // An AI tool asks to act as this person. For someone new this one page is the whole
+    // sign-up: they agree to the Terms, the free plan starts, and they are sent back to
+    // their AI. So it comes before the Terms page and the plans page below.
+    if (p === '/oauth/authorize' && (req.method === 'GET' || req.method === 'POST')) return connectTool(req, res, user, url);
+
     // Everyone agrees to the Terms once (and again when they change) before anything else:
     // choosing a plan, the dashboard, connecting an AI tool. Someone only opening an app
     // shared with them (/gate/login) isn't asked: they are the app's visitors, not customers.
@@ -952,8 +1017,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
           if (p !== '/terms/accept') return redirect(res, '/');
           const next = safePath(String(f.next || '/'));
           if (f.agree !== '1' || f.start !== '1') return send(res, 400, acceptPage({ user, cfg, next, again: !!person.terms, error: 'Tick both boxes to carry on.' }));
-          await registry.putUser(user.email, { ...((await registry.getUser(user.email)) || {}), terms: { version: TERMS_VERSION, at: new Date().toISOString(), startNow: true } });
-          (deps.log || console).info?.(`[terms] ${user.email} agreed to version ${TERMS_VERSION}`);
+          await acceptTerms(user.email);
           return redirect(res, next === '/terms/accept' ? '/' : next);
         }
         return send(res, 200, acceptPage({ user, cfg, next: safePath(url.pathname + url.search), again: !!person.terms }), { 'cache-control': 'no-store' });
@@ -967,6 +1031,9 @@ export function createApp(cfg = loadConfig(), deps = {}) {
         const planId = String(url.searchParams.get('plan') || '').toLowerCase();
         // The free plan needs no card: it starts from a button on the plans page (a form), so a link on another site can't start someone's clock.
         if (planId === 'trial') return send(res, 200, plansPage({ user, cfg, plans: await shownPlans().catch(() => []), chosen: 'trial', trial: await trialShown(user.email) }));
+        // Already paying: change that subscription instead of starting a second one.
+        const change = await billing.changeUrl(user, planId);
+        if (change) return redirect(res, change);
         // Don't take money for apps the server has no room to run.
         const full = billing.plans().some((x) => x.id === planId) && !billing.isMember(user.email) ? await limits.roomRefusal(limits.ofPlan(planId).memoryMb) : null;
         if (full) {
@@ -1075,21 +1142,12 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     }
     if (p === '/' && req.method === 'GET') {
       if (/^R-\d{1,6}$/.test(url.searchParams.get('help') || '')) return renderHome(res, user, { notice: `Thanks, request ${url.searchParams.get('help')} is with us. Our AI reads it first, with a person behind it; the reply comes by email and under Get help → Your requests.` });
-      if (url.searchParams.get('welcome') === 'free') return renderHome(res, user, { notice: `Your free plan has started: ${billing.trialDays()} days, no card needed. ${cfg.githubOptional ? 'Connect Claude or ChatGPT' : 'Connect GitHub'} below, then make your app. After ${billing.trialDays()} days your app stays online, but it can't be changed unless you upgrade.` });
-      if (url.searchParams.get('welcome')) return renderHome(res, user, { notice: `Welcome to ${cfg.orgName} App Factory. Your plan is active: ${cfg.githubOptional ? 'connect Claude' : 'connect GitHub'} below, then make your first app.` });
+      if (url.searchParams.get('welcome') === 'free') return renderHome(res, user, { notice: `Your free plan has started: ${billing.trialDays()} days, no card needed. ${cfg.githubOptional ? 'Connect your AI below, then tell it what to build' : 'Connect GitHub below, then make your app'}. After ${billing.trialDays()} days your app stays online, but it can't be changed unless you upgrade.` });
+      if (url.searchParams.get('welcome')) return renderHome(res, user, { notice: `Welcome to ${cfg.orgName} App Factory. Your plan is active. ${cfg.githubOptional ? 'If your AI sent you here, go back to that chat and tell it to carry on. If not, connect it below' : 'Connect GitHub below, then make your first app'}.` });
       return renderHome(res, user, { notice: url.searchParams.get('linked') ? `Your GitHub account is connected. GitHub has emailed you an invitation to join ${cfg.githubOwner}, and one for each app you've been added to: accept them to start.` : null });
     }
     if (p === '/apps' && req.method === 'POST') return createAppHandler(req, res, user, form);
 
-    // An AI tool asks to act as this person. They see who is asking and tap Allow or Cancel.
-    if (p === '/oauth/authorize' && (req.method === 'GET' || req.method === 'POST')) {
-      const q = req.method === 'GET' ? Object.fromEntries(url.searchParams) : form;
-      const request = await oauth.checkAuthorize(q);
-      if (request.fatal) return sendError(res, user, 'Can\'t connect', request.fatal, 400);
-      if (request.redirect) return redirect(res, request.redirect);
-      if (req.method === 'GET') return send(res, 200, connectPage({ user, cfg, request, q }), { 'cache-control': 'no-store' });
-      return redirect(res, form.decision === 'allow' ? oauth.approve(request, user) : oauth.deny(request));
-    }
     if (p === '/connector/disconnect' && req.method === 'POST') {
       await oauth.disconnect(user.email);
       return renderHome(res, user, { notice: 'Your AI tools are disconnected from App Factory. Connect again whenever you like.' });

@@ -226,11 +226,14 @@ export function createOAuth({ cfg, dataDir = cfg.dataDir, now = () => Date.now()
     if (!t || t.t !== 'mcp' || t.aud !== where().resource || !t.email) return null;
     const email = String(t.email).toLowerCase();
     // Still allowed in (the allowed domains and addresses can change after a token was issued).
-    if (!emailAllowed(cfg, email)) return null;
+    // With paid plans on, someone with no live plan stays connected as a guest: their AI can
+    // tell them so and hand them the link to choose one (src/mcp.js), and nothing else.
+    const guest = !emailAllowed(cfg, email) && !(cfg.adminEmails || []).includes(email);
+    if (guest && !cfg.allowGuests) return null;
     const data = await load();
     const revoked = Date.parse(data.revokedBefore[email] || 0) || 0;
     if (t.iat <= revoked) return null; // issued before the person disconnected
-    return { email, name: t.name || email, clientId: t.cid, client: data.clients[t.cid]?.client_name || 'An AI tool' };
+    return { email, name: t.name || email, guest, clientId: t.cid, client: data.clients[t.cid]?.client_name || 'An AI tool' };
   }
 
   // The AI tools a person has connected (one row per live connection).
