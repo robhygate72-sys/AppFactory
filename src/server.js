@@ -234,9 +234,13 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     return out;
   }
 
-  // Who sees an app in the list: everyone, unless its owner has limited who can open it.
-  // Then only the people who can open it, its editors (they work on its code), and admins.
-  const canSee = (app, user) => user.isAdmin || openToAll(app) || canOpen(app, user.email) || editors.canEdit(app, user);
+  // Who sees an app in the list, its details and its owner's address (website and connector).
+  // Among colleagues: everyone, unless its owner has limited who can open it. Where App
+  // Factory sells plans the others are strangers, so only its owner, its editors, people it
+  // was shared with by name, and admins. This is not who can open it: a public app still
+  // opens for anyone with the link (canOpen, in src/gate.js).
+  const canSee = (app, user) => user.isAdmin || editors.canEdit(app, user)
+    || (openToAll(app) ? !billing.enabled() : canOpen(app, user.email));
   // Who decides what goes live (review on/off, approving a change): the owner or an admin,
   // but for an app with limited access the owner alone. An admin can open such an app to
   // debug it, without being able to publish to it.

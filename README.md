@@ -375,6 +375,10 @@ Requests are kept in `DATA_DIR/tickets.json` and `SUPPORT_EMAIL` (else the first
 
 Customers' own AIs can file requests too, with `send_feedback`. A customer's reply to a request opens it again.
 
+## Who sees an app
+
+With paid plans on, a customer's list (dashboard and connector) holds only apps they own, edit, or were added to by name. Other customers' apps, and their owners' addresses, aren't shown, even when an app is public or open to everyone who signs in: those still open for anyone with the link. Admins see every app. Without paid plans, colleagues see every app whose owner hasn't limited it.
+
 ## Sharing
 
 Every live app has a **Share** button: on a phone it opens the phone's share sheet, elsewhere a panel with the link, Copy, WhatsApp, X, LinkedIn, Facebook and Email. The message carries the sharer's own link to the sales page (`?ref=u-<code>`), and the home page has a **Share AppFactory.build** button with the same link. A visitor's code is kept through sign-in and passed to Stripe with the checkout, and /admin/limits lists visits and plans bought for each code, including each app's "Built with" line.
