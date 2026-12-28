@@ -177,3 +177,31 @@ test('Starter to Pro changes the subscription they have; it never starts a secon
     assert.deepEqual(JSON.parse(o.content[0].text).upgrades.map((x) => x.plan), ['Pro']);
   }
 });
+
+test('customers never see each other\'s apps or addresses, however open the app is; the link still works', async (t) => {
+  const app = (slug, mode, extra = {}) => ({ slug, name: `App ${slug}`, createdBy: 'owner@x.com', createdAt: '2026-12-01T00:00:00Z', url: `https://${slug}.apps.appfactory.build`, status: 'ready', steps: {}, access: { mode, emails: [] }, ...extra });
+  const terms = await agreed();
+  const free = { startedAt: new Date().toISOString(), endsAt: new Date(Date.now() + 6 * 86400000).toISOString() };
+  const s = await setup(t, {
+    apps: { pub: app('pub', 'public'), everyone: app('everyone', 'all'), only: app('only', 'owner'), named: app('named', 'selected', { access: { mode: 'selected', emails: ['cust@x.com'] } }), edits: app('edits', 'public', { editors: [{ email: 'cust@x.com' }] }) },
+    users: { 'cust@x.com': { terms, free }, 'owner@x.com': { terms, free }, 'other@x.com': { terms, free }, 'rob@gmail.com': { terms } },
+  });
+  const list = async (email, isAdmin = false) => JSON.parse((await s.srv.connector.callTool({ email, name: 'X', isAdmin }, 'list_apps', {})).content[0].text).apps.map((a) => a.app).sort();
+  assert.deepEqual(await list('other@x.com'), []);
+  assert.deepEqual(await list('cust@x.com'), ['edits', 'named']);
+  assert.deepEqual(await list('owner@x.com'), ['edits', 'everyone', 'named', 'only', 'pub']);
+  assert.deepEqual(await list('rob@gmail.com', true), ['edits', 'everyone', 'named', 'only', 'pub']);
+  // Asking for one by name says no more than for an app that doesn't exist.
+  const one = await s.srv.connector.callTool({ email: 'other@x.com', name: 'X' }, 'get_app', { app: 'pub' });
+  assert.equal(one.isError, true);
+  assert.doesNotMatch(one.content[0].text, /owner@x\.com/);
+  // The dashboard follows the same rule.
+  const page = async (email) => (await fetch(s.url, { headers: { cookie: s.session(email) } })).text();
+  assert.doesNotMatch(await page('other@x.com'), /owner@x\.com|id="app-/);
+  assert.match(await page('cust@x.com'), /id="app-named"/);
+  assert.doesNotMatch(await page('cust@x.com'), /id="app-(pub|everyone|only)"/);
+  assert.match(await page('owner@x.com'), /id="app-pub"/);
+  // Opening one is unchanged: a signed-in customer is still sent on to an app open to all.
+  const go = await fetch(`${s.url}/gate/login?host=everyone.apps.appfactory.build`, { headers: { cookie: s.session('other@x.com') }, redirect: 'manual' });
+  assert.match(go.headers.get('location'), /^https:\/\/everyone\.apps\.appfactory\.build/);
+});
