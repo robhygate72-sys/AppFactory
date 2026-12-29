@@ -41,6 +41,11 @@ header .logo{font-weight:700;letter-spacing:.2px}header .logo span{color:#7cc7ec
 header a{color:#cfe6f3;text-decoration:none;font-size:14px}header img{width:28px;height:28px;border-radius:50%}
 main{max-width:920px;margin:0 auto;padding:24px 16px 60px}
 h1{font-size:24px;margin:0 0 4px}h2{font-size:18px;margin:28px 0 10px}p.lead{color:var(--muted);margin:0 0 20px}
+.hb{padding:14px 18px;margin-bottom:20px;border-left:5px solid var(--line)}.hb.ok{border-left-color:var(--ok)}.hb.busy{border-left-color:#e08a00}.hb.overloaded{border-left-color:var(--bad)}
+.hb-top{display:flex;gap:4px 12px;align-items:baseline;flex-wrap:wrap}.hb-top b{font-size:17px}
+.gauges{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:12px 0}.gauge span{display:flex;justify-content:space-between;font-size:13px}.gauge i{display:block;height:8px;border-radius:99px;background:#e6edf1;overflow:hidden;margin-top:4px}.gauge i u{display:block;height:100%;border-radius:99px;background:var(--muted)}
+.gauge.ok u{background:var(--ok)}.gauge.busy u{background:#e08a00}.gauge.overloaded u{background:var(--bad)}
+.queue{border-top:1px solid var(--line);padding-top:10px;font-size:14px}.queue ol{margin:4px 0 0}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:14px}
 label{display:block;font-weight:600;margin:12px 0 4px}label small{font-weight:400;color:var(--muted)}
 input,textarea{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;font:inherit;background:#fff}
@@ -188,6 +193,42 @@ ${error ? `<div class="err">${esc(error)}</div>` : ''}
 <a class="btn" href="/auth/login">Sign in with Google</a>
 <p class="meta" style="margin-top:14px">For ${esc(whoMaySignIn(cfg))}${cfg.allowedEmails.length ? '' : ' accounts'}.</p></div>`,
   });
+}
+
+// The health box at the top of the page, and each app's health pill. The page draws them once
+// and then swaps in fresh ones from /health.json, so both come from here.
+const HEADLINE = {
+  ok: 'Factory is healthy',
+  busy: 'Factory is busy',
+  overloaded: 'Factory is overloaded',
+  unknown: 'Checking the factory…',
+};
+function buildAge(at) {
+  const m = Math.floor((Date.now() - Date.parse(at)) / 60000);
+  return !(m >= 0) ? '' : m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.floor(m / 60)} h ago`;
+}
+function healthBox(h) {
+  const { checked, healthy } = h.counts;
+  const trouble = h.server.level === 'ok' && healthy < checked;
+  const title = trouble ? 'Server is healthy, but some apps need attention' : HEADLINE[h.server.level];
+  const gauge = (p) => `<div class="gauge ${p.level}"><span>${esc(p.label)}<b>${p.pct == null ? '–' : `${p.pct}%`}</b></span><i><u style="width:${Math.min(p.pct ?? 0, 100)}%"></u></i></div>`;
+  const running = h.builds?.filter((b) => b.running) || [];
+  const waiting = h.builds?.filter((b) => !b.running) || [];
+  const row = (b) => `<li><b>${esc(b.name)}</b> <span class="meta">${b.running ? 'building' : 'waiting'}${b.at && buildAge(b.at) ? ` · ${b.running ? 'started' : 'asked for'} ${buildAge(b.at)}` : ''}</span></li>`;
+  const queue = !h.builds
+    ? '<b>Build queue</b> <span class="meta">can\'t be read just now</span>'
+    : !h.builds.length
+      ? '<b>Build queue</b> <span class="meta">empty</span>'
+      : `<b>Build queue</b> <span class="meta">${running.length} building, ${waiting.length} waiting</span><ol>${[...running, ...waiting].map(row).join('')}</ol>`;
+  return `<div class="card hb ${trouble ? 'busy' : h.server.level}"><div class="hb-top"><b>${title}</b>${checked ? `<span class="meta">${healthy} of ${checked} apps healthy</span>` : ''}</div>
+<div class="gauges">${h.server.parts.map(gauge).join('')}</div>
+<div class="queue">${queue}</div></div>`;
+}
+const healthPill = (s) => (s?.label ? `<span class="pill ${s.tone}" title="${esc(s.detail)}">${esc(s.label)}</span>` : '');
+const healthDetail = (s) => (s?.detail ? `Health: ${esc(s.label.toLowerCase())} (${esc(s.detail)})` : '');
+/** The pieces the open page swaps in. */
+export function healthParts(h) {
+  return { box: healthBox(h), apps: Object.fromEntries(Object.entries(h.apps).filter(([, s]) => s.label).map(([slug, s]) => [slug, { pill: healthPill(s), detail: healthDetail(s) }])) };
 }
 
 function statusPill(app, live) {
@@ -591,7 +632,7 @@ export function chatLink(app, cfg) {
   return `https://claude.ai/new?q=${encodeURIComponent(connectorPrompt(app, { cfg }))}`;
 }
 
-function appCard(app, { user, cfg, live, perms, review, profile, storageReady, connected = false, refCode, limitsOf, isOver, domainInfo = null, androidInfo = null, readOnly = false }) {
+function appCard(app, { user, cfg, live, perms, review, profile, storageReady, connected = false, refCode, limitsOf, isOver, domainInfo = null, androidInfo = null, readOnly = false, health = null }) {
   const canManage = perms ? perms.canManage(app) : user.isAdmin || app.createdBy === user.email;
   const canEdit = perms ? perms.canEdit(app) : canManage;
   const linked = !!(profile?.verified && profile.githubUser);
@@ -635,7 +676,8 @@ function appCard(app, { user, cfg, live, perms, review, profile, storageReady, c
     user.isAdmin ? removeSection(app, { user }) : '',
   ].join('');
   return `<details class="card app" id="app-${esc(app.slug)}" data-search="${esc(search)}"${busy || domainInfo?.search?.slug === app.slug ? ' open' : ''}>
-<summary><div class="t"><h3>${esc(app.name)}</h3><span class="meta">${esc(app.url.replace('https://', ''))}${app.createdBy === user.email ? '' : ` · ${esc(app.createdBy)}`}</span></div>${accessModeOf(app) === 'all' ? '' : accessModeOf(app) === 'public' ? (PUBLIC_APPS ? '<span class="pill">Public</span>' : '') : '<span class="pill warn">Limited</span>'}${statusPill(app, live)}</summary>
+<summary><div class="t"><h3>${esc(app.name)}</h3><span class="meta">${esc(app.url.replace('https://', ''))}${app.createdBy === user.email ? '' : ` · ${esc(app.createdBy)}`}</span></div>${accessModeOf(app) === 'all' ? '' : accessModeOf(app) === 'public' ? (PUBLIC_APPS ? '<span class="pill">Public</span>' : '') : '<span class="pill warn">Limited</span>'}<span data-health="${esc(app.slug)}">${app.status === 'ready' && health?.label ? healthPill(health) : statusPill(app, live)}</span></summary>
+${health ? `<div class="meta" data-health-detail="${esc(app.slug)}">${healthDetail(health)}</div>` : ''}
 <div class="app-body">
 ${app.description ? `<div>${esc(app.description)}</div>` : ''}
 ${app.error ? `<div class="err">${esc(app.error)}</div>` : ''}
@@ -755,13 +797,13 @@ ${askTerms ? `${termsChanged ? '<p><b>Our terms have changed.</b> Please agree t
   });
 }
 
-export function homePage({ user, cfg, apps, live, error, notice, form = {}, missing = [], profile = {}, waiting = [], perms, reviews = {}, storageReady = false, connector = null, plan = null, upsell = null, refCode = '', limitsOf = null, allowance = null, isOver = null, domainInfo = null, androidInfo = null, myTickets = [], readOnly = false }) {
+export function homePage({ user, cfg, apps, live, error, notice, form = {}, missing = [], profile = {}, waiting = [], perms, reviews = {}, storageReady = false, connector = null, plan = null, upsell = null, refCode = '', limitsOf = null, allowance = null, isOver = null, domainInfo = null, androidInfo = null, myTickets = [], readOnly = false, health = null }) {
   const busy = apps.some((a) => ['queued', 'provisioning', 'building', 'checking'].includes(a.status));
   const mine = apps.filter((a) => a.createdBy === user.email);
   const editing = apps.filter((a) => a.createdBy !== user.email && (a.editors || []).some((e) => e.email === user.email));
   const others = apps.filter((a) => a.createdBy !== user.email && !editing.includes(a));
   const connected = !!connector?.connections?.length;
-  const card = (a) => appCard(a, { user, cfg, live: live[a.slug], perms, review: reviews[a.slug], profile, storageReady, connected, refCode, limitsOf, isOver, domainInfo, androidInfo, readOnly });
+  const card = (a) => appCard(a, { user, cfg, live: live[a.slug], perms, review: reviews[a.slug], profile, storageReady, connected, refCode, limitsOf, isOver, domainInfo, androidInfo, readOnly, health: health?.apps[a.slug] });
   const mayCreate = cfg.githubOptional || (profile.verified && profile.githubUser) || user.isAdmin;
   const planName = plan?.id ? plan.id.charAt(0).toUpperCase() + plan.id.slice(1) : '';
   return layout({
@@ -769,7 +811,7 @@ export function homePage({ user, cfg, apps, live, error, notice, form = {}, miss
     help: { apps: [...mine, ...editing], tickets: myTickets },
     user,
     refresh: busy ? 5 : 0,
-    body: `<div class="hello"><h1>Hi ${esc(user.name.split(' ')[0])}</h1><span class="sp"></span>
+    body: `${health ? `<div id="health">${healthBox(health)}</div>` : ''}<div class="hello"><h1>Hi ${esc(user.name.split(' ')[0])}</h1><span class="sp"></span>
 ${plan ? (plan.id === 'trial' && plan.free
   ? `<div class="myplan"><span><b>Free plan</b> · ${plan.free.ended ? `<span style="color:var(--bad)">ended ${esc(new Date(plan.free.endsAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }))}: your app stays online but can't be changed</span>` : `${esc(plan.free.daysLeft)} day${plan.free.daysLeft === 1 ? '' : 's'} left, no card needed`}${plan.max ? ` · ${mine.length} of ${esc(plan.max)} app${plan.max === 1 ? '' : 's'}` : ''}</span><a class="btn small" href="/plans">Upgrade</a></div>`
   : `<form method="post" action="/billing/portal" class="myplan"><input type="hidden" name="csrf" value="${esc(user.csrf)}"><span>${plan.id === 'trial' ? `<b>Free month</b>${plan.trialEnd ? ` until ${esc(new Date(plan.trialEnd * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }))}, then Starter` : ''}` : planName ? `<b>${esc(planName)}</b> plan` : 'No plan'}${plan.max ? ` · ${mine.length} of ${esc(plan.max)} app${plan.max === 1 ? '' : 's'}` : ''}${allowance?.buildsPerDay != null ? ` · ${esc(allowance.buildsToday)} of ${esc(allowance.buildsPerDay)} builds today` : ''}${allowance?.supportHours != null && cfg.supportEmail ? ` · <a href="mailto:${esc(cfg.supportEmail)}">Help</a> within ${esc(allowance.supportHours)}h` : ''}${plan.status === 'past_due' ? ' · <span style="color:var(--bad)">payment failed</span>' : ''}</span><button class="ghost small">Billing</button></form>`) : ''}</div>
@@ -822,7 +864,20 @@ tabs.forEach(function(t){t.addEventListener('click',function(){tab=t.getAttribut
 q.addEventListener('input',render);render();
 if(target&&target.scrollIntoView)target.scrollIntoView();
 })();
-</script>${shareScript}`,
+</script>${health ? `<script>
+// Fresh health figures every 20 seconds, only while the page is on screen.
+(function(){
+var box=document.getElementById('health');if(!box)return;
+function each(attr,fn){[].forEach.call(document.querySelectorAll('['+attr+']'),function(el){fn(el,el.getAttribute(attr))})}
+function look(){if(document.hidden)return;
+fetch('/health.json',{headers:{accept:'application/json'}}).then(function(r){if(!r.ok||r.redirected)throw 0;return r.json()}).then(function(d){
+box.innerHTML=d.box;box.style.opacity='';
+each('data-health',function(el,k){if(d.apps[k])el.innerHTML=d.apps[k].pill});
+each('data-health-detail',function(el,k){if(d.apps[k])el.innerHTML=d.apps[k].detail});
+}).catch(function(){box.style.opacity='.5'})}
+setTimeout(look,4000);setInterval(look,20000);document.addEventListener('visibilitychange',look);
+})();
+</script>` : ''}${shareScript}`,
   });
 }
 
@@ -1062,7 +1117,7 @@ function planCards(plans, { action, chosen, cta = 'Choose' }) {
 <h3>${esc(planName(p))}</h3>
 ${p.description ? `<p class="plan-desc">${esc(p.description)}</p>` : ''}
 <div class="price">${money(p) ? `${esc(money(p))}<small>${esc(per(p))}</small>` : '<small>Price shown at checkout</small>'}</div>
-<ul><li>Up to <b>${esc(p.maxApps)}</b> app${p.maxApps === 1 ? '' : 's'}</li>${p.limits ? `<li><b>${esc(size(p.limits.memoryMb))}</b> memory${p.limits.cpus ? ` and ${esc(p.limits.cpus)} CPU` : ''} for each app</li><li><b>${esc(size(p.limits.storageMb))}</b> database for each app</li>${p.limits.buildsPerDay != null ? `<li>${esc(p.limits.buildsPerDay)} builds a day${p.limits.priority > 0 && p.limits.priority === top ? ', first in the build queue' : ''}</li>` : ''}<li>${p.limits.badge ? `A small grey "Built with ${esc(BRAND)}" line at the top of your apps` : '<b>No "Built with" line</b> on your apps'}</li>${p.limits.requestsPerMonth != null ? `<li>${esc(p.limits.requestsPerMonth.toLocaleString('en-GB'))} requests a month for each app</li>` : ''}<li>${p.limits.sleepAfterMinutes != null ? `Apps sleep after ${esc(p.limits.sleepAfterMinutes)} minutes with no visitors, and wake on the next visit` : '<b>Always on</b>: apps never sleep'}</li>${p.limits.customDomains ? '<li><b>Your own domain</b> for each app</li>' : ''}${ANDROID && p.limits.androidBuildsPerDay !== 0 ? '<li><b>Android app</b> (APK) of each app</li>' : ''}${p.limits.openPaths ? '<li>Connectors and webhooks</li>' : ''}${p.limits.supportHours != null ? `<li>Support replies within ${p.limits.supportHours % 24 === 0 ? `${esc(p.limits.supportHours / 24)} day${p.limits.supportHours === 24 ? '' : 's'}` : `${esc(p.limits.supportHours)} hours`}</li>` : ''}` : ''}<li>Own web address with HTTPS</li><li>Sign-in built in, or public</li><li>Private code repo for each app</li><li>Build with Claude or ChatGPT (OpenAI), through an MCP connector</li></ul>
+<ul><li>Up to <b>${esc(p.maxApps)}</b> app${p.maxApps === 1 ? '' : 's'}</li>${p.limits ? `<li><b>${esc(size(p.limits.memoryMb))}</b> memory${p.limits.cpus ? ` and ${esc(p.limits.cpus)} CPU` : ''} for each app</li><li><b>${esc(size(p.limits.storageMb))}</b> database for each app</li>${p.limits.buildsPerDay != null ? `<li>${esc(p.limits.buildsPerDay)} builds a day${p.limits.priority > 0 && p.limits.priority === top ? ', first in the build queue' : ''}</li>` : ''}<li>${p.limits.badge ? `A small grey "Built with ${esc(BRAND)}" line at the top of your apps` : '<b>No "Built with" line</b> on your apps'}</li>${p.limits.requestsPerMonth != null ? `<li>${esc(p.limits.requestsPerMonth.toLocaleString('en-GB'))} requests a month for each app</li>` : ''}<li>${p.limits.sleepAfterMinutes != null ? `Apps sleep after ${esc(p.limits.sleepAfterMinutes)} minutes with no visitors, and wake on the next visit` : '<b>Always on</b>: apps never sleep'}</li>${p.limits.customDomains ? '<li><b>Your own domain</b> for each app</li>' : ''}${ANDROID && p.limits.androidBuildsPerDay !== 0 ? '<li><b>Android app</b> (APK) of each app</li>' : ''}${p.limits.openPaths ? '<li>Connectors and webhooks</li>' : ''}${p.id === 'pro' ? '<li><b>Health monitor</b> for the server and your apps</li>' : ''}${p.limits.supportHours != null ? `<li>Support replies within ${p.limits.supportHours % 24 === 0 ? `${esc(p.limits.supportHours / 24)} day${p.limits.supportHours === 24 ? '' : 's'}` : `${esc(p.limits.supportHours)} hours`}</li>` : ''}` : ''}<li>Own web address with HTTPS</li><li>Sign-in built in, or public</li><li>Private code repo for each app</li><li>Build with Claude or ChatGPT (OpenAI), through an MCP connector</li></ul>
 <a class="btn${featured ? '' : ' ghost'}" href="${esc(action(p))}">${esc(cta)} ${esc(planName(p))}</a></div>`;
   }).join('');
 }
