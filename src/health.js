@@ -260,18 +260,36 @@ export function createHealth({
   };
 }
 
-/** What one person may see: their visible apps, and the queue with other names left out. */
-export function forPerson(view, apps) {
-  const seen = new Map(apps.map((a) => [a.slug, a]));
-  const states = Object.fromEntries(apps.map((a) => [a.slug, view.app(a)]));
-  const known = Object.values(states).filter((s) => !['unknown', 'updating'].includes(s.state));
+/**
+ * What one person sees. The totals cover every app in the factory (`all`). `apps` are the cards
+ * on their page, and `named` says whose names they may read in the build queue: the rest are
+ * "Another app", so nobody else's app is given away.
+ */
+export function forPerson(view, apps, all = apps, named = () => true) {
+  const byState = {};
+  for (const a of all) {
+    const s = view.app(a);
+    const key = a.suspended ? 'paused' : a.asleep ? 'asleep' : s.state;
+    byState[key] = (byState[key] || 0) + 1;
+  }
+  const n = (...keys) => keys.reduce((sum, k) => sum + (byState[k] || 0), 0);
+  const names = new Map(all.filter(named).map((a) => [a.slug, a.name]));
   return {
     at: view.at,
     server: view.server,
-    apps: states,
-    counts: { checked: known.length, healthy: known.filter((s) => s.state === 'ok').length },
+    apps: Object.fromEntries(apps.map((a) => [a.slug, view.app(a)])),
+    counts: {
+      total: all.length,
+      checked: n('ok', 'slow', 'busy', 'overloaded', 'down'),
+      healthy: n('ok'),
+      strained: n('slow', 'busy', 'overloaded'),
+      down: n('down'),
+      updating: n('updating'),
+      asleep: n('asleep'),
+      paused: n('paused'),
+    },
     builds: view.builds && view.builds.map((b) => ({
-      name: b.factory ? 'App Factory itself' : seen.get(b.slug)?.name || 'Another app',
+      name: b.factory ? 'App Factory itself' : names.get(b.slug) || 'Another app',
       running: b.running,
       at: b.at,
     })),

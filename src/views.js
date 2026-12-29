@@ -211,6 +211,9 @@ function healthBox(h) {
   const { checked, healthy } = h.counts;
   const trouble = h.server.level === 'ok' && healthy < checked;
   const title = trouble ? 'Server is healthy, but some apps need attention' : HEADLINE[h.server.level];
+  const c = h.counts;
+  const totals = [[c.total, c.total === 1 ? 'app in the factory' : 'apps in the factory'], [c.healthy, 'healthy'], [c.strained, 'slow or high memory'], [c.down, 'not answering'], [c.updating, 'updating'], [c.asleep, 'asleep'], [c.paused, 'paused']]
+    .filter(([n], i) => i < 2 || n).map(([n, label]) => `<b>${esc(n)}</b> ${label}`).join(' · ');
   const gauge = (p) => `<div class="gauge ${p.level}"><span>${esc(p.label)}<b>${p.pct == null ? '–' : `${p.pct}%`}</b></span><i><u style="width:${Math.min(p.pct ?? 0, 100)}%"></u></i></div>`;
   const running = h.builds?.filter((b) => b.running) || [];
   const waiting = h.builds?.filter((b) => !b.running) || [];
@@ -222,6 +225,7 @@ function healthBox(h) {
       : `<b>Build queue</b> <span class="meta">${running.length} building, ${waiting.length} waiting</span><ol>${[...running, ...waiting].map(row).join('')}</ol>`;
   return `<div class="card hb ${trouble ? 'busy' : h.server.level}"><div class="hb-top"><b>${title}</b>${checked ? `<span class="meta">${healthy} of ${checked} apps healthy</span>` : ''}</div>
 <div class="gauges">${h.server.parts.map(gauge).join('')}</div>
+<div class="meta" style="margin-bottom:10px">${totals}</div>
 <div class="queue">${queue}</div></div>`;
 }
 const healthPill = (s) => (s?.label ? `<span class="pill ${s.tone}" title="${esc(s.detail)}">${esc(s.label)}</span>` : '');

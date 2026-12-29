@@ -181,6 +181,7 @@ test('the health monitor is for admins and Pro, and shows each person only their
   assert.match(pro.box, /Factory is healthy/);
   assert.match(pro.box, /Another app/);
   assert.doesNotMatch(pro.box, /theirs/);
+  assert.match(pro.box, /<b>2<\/b> apps in the factory · <b>2<\/b> healthy/, 'the totals cover everyone\'s apps');
   assert.deepEqual(Object.keys(pro.apps), ['mine']);
   assert.match(await (await get('pro@x.com', '/')).text(), /id="health"/);
 
@@ -189,4 +190,5 @@ test('the health monitor is for admins and Pro, and shows each person only their
 
   const boss = await (await get('boss@x.com', '/health.json')).json();
   assert.deepEqual(Object.keys(boss.apps).sort(), ['mine', 'theirs']);
+  assert.match(boss.box, /<li><b>theirs<\/b>/, 'admins see every name in the queue');
 });
