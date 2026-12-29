@@ -137,6 +137,9 @@ export function createCoolify(cfg) {
     // Starts the app's container again from the image it already has, without building.
     restartApp: (uuid) => api('POST', `/applications/${uuid}/restart`),
     // Stops a build that is still running. Older Coolify versions have no such call.
+    activeBuilds: () => api('GET', '/deployments'),
+    // CPU % and memory in MB over the last minutes. Coolify 4.8 or later, with metrics turned on.
+    appMetrics: (uuid, minutes) => api('GET', `/applications/${uuid}/metrics?minutes=${minutes}`),
     async cancelDeployment(deploymentUuid) {
       try {
         return await api('POST', `/deployments/${deploymentUuid}/cancel`);

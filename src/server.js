@@ -12,7 +12,7 @@ import { createGitHub } from './github.js';
 import { createCoolify } from './coolify.js';
 import { createRegistry } from './registry.js';
 import { createProvisioner, toSlug, validateSlug, isActive } from './provision.js';
-import { secretsPage, helpPage, loginPage, homePage, adminPage, usersPage, errorPage, nativeLoginPage, connectPage, guidancePage, setBrand, plansPage, planName, planPrice, landingPage, limitsPage, legalPage, acceptPage } from './views.js';
+import { secretsPage, helpPage, loginPage, homePage, adminPage, usersPage, errorPage, nativeLoginPage, connectPage, guidancePage, setBrand, plansPage, planName, planPrice, landingPage, limitsPage, legalPage, acceptPage, healthParts } from './views.js';
 import { createLimits, FIELDS } from './limits.js';
 import { createTickets, KINDS as REQUEST_KINDS, STATUSES as REQUEST_STATUSES } from './tickets.js';
 import { createBuildQueue } from './queue.js';
@@ -32,6 +32,7 @@ import { createMailer } from './mailer.js';
 import { createDomains } from './domains.js';
 import { createAndroid, MAX_APK_BYTES } from './android.js';
 import { VERSION } from './version.js';
+import { createHealth, forPerson, limitToMb } from './health.js';
 import { isDoc, hasAccepted, TERMS_VERSION, securityTxt, legalDetails } from './legal.js';
 
 const SESSION_COOKIE = 'af_session';
@@ -220,6 +221,13 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     send(res, e.status, e.html);
   };
 
+  // The health monitor, for admins and Pro customers.
+  const health = deps.health || createHealth({ cfg, registry, coolify, queue, limitMb: (a) => limits.forApp(a).memoryMb ?? limitToMb(cfg.appMemoryLimit), log: deps.log || console, ...deps.healthOptions });
+  const seesHealth = (user) => user.isAdmin || (billing.enabled() && billing.planOf(user.email)?.id === 'pro');
+
+  // Everyone who has it sees the whole factory's totals; only admins see every name.
+  const healthFor = async (user, visible) => forPerson(await health.view(), visible, await registry.all(), (a) => user.isAdmin || a.createdBy === user.email);
+
   async function liveStatuses(apps) {
     const out = {};
     await Promise.all(
@@ -285,7 +293,8 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     const domainInfo = domains.enabled() ? { mayBuy: (a) => domains.mayBuy(a, user), current: (a) => domains.current(a), search: domainSearch } : null;
     await android.ready;
     const androidInfo = android.enabled() ? { status: (a) => android.status(a), refusal: (a) => android.refusal(a) } : null;
-    send(res, status, homePage({ androidInfo, myTickets: tickets.list({ status: 'all', email: user.email, limit: 10 }), domainInfo, isOver: (a) => billing.enabled() && limits.overRequests(a), refCode: cfg.publicApps ? refCodeOf(user.email) : '', limitsOf: (a) => limits.forApp(a), allowance, upsell, user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo, plan, readOnly }));
+    const healthView = seesHealth(user) ? await healthFor(user, apps) : null;
+    send(res, status, homePage({ health: healthView, androidInfo, myTickets: tickets.list({ status: 'all', email: user.email, limit: 10 }), domainInfo, isOver: (a) => billing.enabled() && limits.overRequests(a), refCode: cfg.publicApps ? refCodeOf(user.email) : '', limitsOf: (a) => limits.forApp(a), allowance, upsell, user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo, plan, readOnly }));
   }
 
   // The actions behind the website's buttons, shared with the connector (src/mcp.js).
@@ -1150,6 +1159,12 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       if (url.searchParams.get('welcome')) return renderHome(res, user, { notice: `Welcome to ${cfg.orgName} App Factory. Your plan is active. ${cfg.githubOptional ? 'If your AI sent you here, go back to that chat and tell it to carry on. If not, connect it below' : 'Connect GitHub below, then make your first app'}.` });
       return renderHome(res, user, { notice: url.searchParams.get('linked') ? `Your GitHub account is connected. GitHub has emailed you an invitation to join ${cfg.githubOwner}, and one for each app you've been added to: accept them to start.` : null });
     }
+    // The health box and the pills on the cards ask for this while the page is open.
+    if (p === '/health.json' && req.method === 'GET') {
+      if (!seesHealth(user)) return sendJson(403, { error: 'The health monitor is part of the Pro plan.' });
+      const apps = (await registry.all()).filter((a) => canSee(a, user));
+      return sendJson(200, healthParts(await healthFor(user, apps)));
+    }
     if (p === '/apps' && req.method === 'POST') return createAppHandler(req, res, user, form);
 
     if (p === '/connector/disconnect' && req.method === 'POST') {
@@ -1473,6 +1488,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     // Plans first, so each app's route is written for the plan its owner really has.
     await billing.refresh().catch(() => {});
     await limits.ready;
+    health.start?.();
     await gate.healAll?.();
     (deps.log || console).info?.(`[gate] proxy asks ${gate.verifyAddress?.()}`);
     await provisioner.resume?.();
@@ -1498,6 +1514,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   server.registry = registry;
   server.connector = connector;
   server.android = android;
+  server.health = health;
   return server;
 }
 
