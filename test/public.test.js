@@ -304,7 +304,11 @@ test('people added to an app are emailed, may sign in, and are shown plans inste
   assert.equal(m.body.reply_to, 'rob@gmail.com');
   assert.match(m.body.from, /hello@appfactory\.build/);
   assert.match(m.body.subject, /Rob Hygate added you as an editor of Demo/);
-  assert.match(m.body.text, /Sign in at https:\/\/factory\.appfactory\.build with Google, using this address \(jo@gmail\.com\)/);
+  assert.match(m.body.text, /Signing in with Google as jo@gmail\.com/);
+  assert.match(m.body.text, /Add to Claude: https:\/\/claude\.ai\/customize\/connectors\?modal=add-custom-connector&connectorName=/);
+  assert.match(m.body.text, /paste https:\/\/factory\.appfactory\.build\/mcp\./);
+  assert.match(m.body.html, /<a href="https:\/\/claude\.ai\/customize\/connectors\?modal=add-custom-connector&amp;connectorName=[^"]+"[^>]*>Add to Claude<\/a>/);
+  assert.match(m.body.html, /<a href="https:\/\/chatgpt\.com\/plugins"[^>]*>Open ChatGPT<\/a>/);
   assert.match(m.body.text, /can't create apps of your own/);
   assert.match(m.body.text, /https:\/\/appfactory\.build/);
   assert.match(m.body.html, /<a href="https:\/\/demo\.appfactory\.build"/);

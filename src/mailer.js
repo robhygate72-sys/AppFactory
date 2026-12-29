@@ -2,6 +2,8 @@
 // Sent through Resend's HTTPS API (DigitalOcean blocks outgoing SMTP). With no
 // RESEND_API_KEY nothing is sent, and the website tells the owner to pass the link on.
 
+import { claudeAddLink } from './views.js';
+
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const PER_DAY = 25; // invitations one person can send a day (admins: no limit)
 
@@ -19,10 +21,22 @@ export function createMailer({ cfg, fetchImpl = fetch, log = console, now = () =
     return PER_DAY - times.length;
   }
 
+  // A line is a string, or parts: strings and { label, url } buttons-as-links. A list is
+  // { bullets: [...] } or an array (numbered).
+  const asText = (l) => [l].flat().map((p) => (typeof p === 'string' ? p : `${p.label}: ${p.url}\n`)).join('');
+  const asHtml = (l) => [l].flat().map((p) => (typeof p === 'string' ? link(p) : `<a href="${esc(p.url)}" style="color:#0B5CAD;font-weight:600">${esc(p.label)}</a><br>`)).join('');
+  // Plain text with its web addresses made clickable.
+  const link = (s) => esc(s).replace(/https:\/\/[^\s<]+[^\s<.,)]/g, (u) => `<a href="${u}" style="color:#0B5CAD">${u}</a>`);
+
   async function send({ to, subject, lines, replyTo }) {
-    const text = lines.map((l) => (Array.isArray(l) ? l.map((x, i) => `${i + 1}. ${x}`).join('\n') : l)).join('\n\n');
+    const text = lines.map((l) => {
+      if (Array.isArray(l)) return l.map((x, i) => `${i + 1}. ${asText(x)}`).join('\n');
+      if (l.bullets) return l.bullets.map((x) => `- ${asText(x)}`).join('\n');
+      return asText(l);
+    }).join('\n\n');
+    const items = (xs) => xs.map((x) => `<li style="margin-bottom:10px">${asHtml(x)}</li>`).join('');
     const html = `<div style="font:15px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#0E1A2B;max-width:560px">${lines
-      .map((l) => (Array.isArray(l) ? `<ol>${l.map((x) => `<li>${link(x)}</li>`).join('')}</ol>` : `<p>${link(l)}</p>`))
+      .map((l) => (Array.isArray(l) ? `<ol>${items(l)}</ol>` : l.bullets ? `<ul>${items(l.bullets)}</ul>` : `<p>${asHtml(l)}</p>`))
       .join('')}</div>`;
     const res = await fetchImpl('https://api.resend.com/emails', {
       method: 'POST',
@@ -31,8 +45,6 @@ export function createMailer({ cfg, fetchImpl = fetch, log = console, now = () =
     });
     if (!res.ok) throw new Error(`email service answered ${res.status}`);
   }
-  // Plain text with its web addresses made clickable.
-  const link = (s) => esc(s).replace(/https:\/\/[^\s<]+[^\s<.,)]/g, (u) => `<a href="${u}" style="color:#0B5CAD">${u}</a>`);
 
   const who = (by) => (by.name && by.name !== by.email ? `${by.name} (${by.email})` : by.email);
   const pitch = () => `Want apps of your own? Describe what you need and your AI (Claude or ChatGPT) builds it, with its own web address and sign-in. See the plans at ${site()}`;
@@ -44,12 +56,14 @@ export function createMailer({ cfg, fetchImpl = fetch, log = console, now = () =
         `Hi,`,
         `${who(by)} has added you as an editor of ${app.name} on ${cfg.orgName}. That means you can change it with your AI: Claude, or ChatGPT from OpenAI.`,
         `The app: https://${app.slug}.${cfg.appsDomain}`,
-        `To start:`,
-        [
-          `Sign in at ${cfg.publicUrl} with Google, using this address (${to}).`,
-          `Add the App Factory connector (MCP) to your AI, once. In Claude: Settings → Connectors → Add custom connector. In ChatGPT: Settings → Apps & Connectors → turn on Developer mode → Create. Paste ${cfg.publicUrl}/mcp, sign in with Google and tap Allow.`,
-          `Ask your AI to change ${app.name}, for example: "In ${app.slug}, add a search box".`,
-        ],
+        `To start, pick your AI. Signing in with Google as ${to} is all the sign-up you need.`,
+        {
+          bullets: [
+            [{ label: 'Add to Claude', url: claudeAddLink(cfg) }, `Tap Add, then Connect. Sign in with Google and tap Allow.`],
+            [{ label: 'Open ChatGPT', url: 'https://chatgpt.com/plugins' }, `Needs a paid ChatGPT plan. First time only, turn on Developer mode in Settings → Security and login. Then tap +, create an MCP app, choose OAuth and paste ${cfg.publicUrl}/mcp. Sign in with Google and tap Allow.`],
+          ],
+        },
+        `Then ask your AI to change ${app.name}, for example: "In ${app.slug}, add a search box".`,
         `As an editor you can change ${app.name}, but you can't create apps of your own.`,
         pitch(),
         `Questions about ${app.name}? Reply to this email to reach ${by.name || by.email}.`,
