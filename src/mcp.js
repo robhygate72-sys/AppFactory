@@ -115,6 +115,7 @@ const TOOLS = [
   { name: 'add_editor', title: 'Add an editor', description: 'Let someone change the app with their own AI (or Claude Code). Anyone with an email address can be added; they are emailed how to sign in and start, and can sign in to work on the apps shared with them (not make their own without a plan). Owner or admin only.', inputSchema: obj({ app: APP, email: str('Their email address.') }, ['app', 'email']) },
   { name: 'remove_editor', title: 'Remove an editor', destructive: true, description: 'Stop someone changing the app. They lose access to its code at once. Owner or admin only.', inputSchema: obj({ app: APP, email: str('Their email address.') }, ['app', 'email']) },
   { name: 'set_own_web_address', title: 'Own web address', description: 'Make the app answer on a domain the owner already has, e.g. "game.example.com" (plans that include it). The owner points it here with a CNAME record to the app\'s address; the answer says whether that is done yet. An empty domain goes back to the app\'s own address only. Buying a new domain name is done on the App Factory website.', inputSchema: obj({ app: APP, domain: str('The domain, or "" to remove it.') }, ['app', 'domain']) },
+  { name: 'move_own_web_address', title: 'Move own web address', destructive: true, description: 'Move an app\'s own web address (bought on App Factory or brought by the owner) to another app of the same owner that has none. The domain stops opening the first app at once. A bought domain keeps its yearly subscription. Only when the person asks.', inputSchema: obj({ app: APP, to_app: str('The app the domain should open from now on.') }, ['app', 'to_app']) },
   { name: 'set_review', title: 'Review before live', description: 'Turn "review before live" on or off. On: everyone works on their own branch and nothing goes live until the app\'s owner, or the owner\'s AI, approves it. Off: changes go live as soon as they are saved.', inputSchema: obj({ app: APP, on: { type: 'boolean' } }, ['app', 'on']) },
   { name: 'enable_storage', title: 'Turn on shared storage', description: 'Give the app its own Postgres database, backed up nightly. The app restarts with a DATABASE_URL setting. Safe to call again: it repairs the setting and keeps the data.', inputSchema: obj({ app: APP }, ['app']) },
   { name: 'list_changes', title: 'Changes waiting for review', read: true, description: 'With review on: every change waiting to go live. For each: whose it is, what it says it does, which files it touches, whether it is out of date with the live version, and which other waiting changes touch the same files. Start here when managing several people\'s requests.', inputSchema: obj({ app: APP }, ['app']) },
@@ -846,6 +847,14 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
       const r = await ops.setDomain(app, user, domain);
       if (r.error) refuse(r, app.createdBy);
       return { app: app.slug, own_web_address: r.host ? `https://${r.host}` : null, note: r.note || (r.host ? 'It points here and works now.' : 'Back to its own address only.') };
+    },
+
+    async move_own_web_address(user, { app: slug, to_app: toSlug }) {
+      const app = await find(user, slug, 'manage');
+      const to = await find(user, toSlug, 'manage');
+      const r = await ops.moveDomain(app, user, to.slug);
+      if (r.error) refuse(r, app.createdBy);
+      return { from_app: app.slug, app: to.slug, own_web_address: `https://${r.host}` };
     },
 
     async set_review(user, { app: slug, on }) {
