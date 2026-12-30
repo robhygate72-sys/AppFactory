@@ -25,7 +25,7 @@ test('domain names are cleaned up strictly, and priced from Cloudflare\'s dollar
   assert.equal(yearlyPrice(cfg, {}), null);
 });
 
-async function setup(t, { registerFails = false, sandbox = false } = {}) {
+async function setup(t, { certCheck = async () => true, registerFails = false, sandbox = false } = {}) {
   const { createApp } = await import('../src/server.js');
   const whsec = 'whsec_test';
   const signed = (body, at = Math.floor(Date.now() / 1000)) => `t=${at},v1=${crypto.createHmac('sha256', whsec).update(`${at}.${body}`).digest('hex')}`;
@@ -98,7 +98,8 @@ async function setup(t, { registerFails = false, sandbox = false } = {}) {
     apps: { bakery: mk('bakery', 'pat@outlook.com'), blog: mk('blog', 'sam@outlook.com') },
     users: { 'pat@outlook.com': { subscription: sub('sub_pat', 'pro'), terms: { version: TERMS_VERSION } }, 'sam@outlook.com': { subscription: sub('sub_sam', 'starter'), terms: { version: TERMS_VERSION } }, 'rob@gmail.com': { terms: { version: TERMS_VERSION } } },
   }));
-  const srv = createApp(cfg, { log: quiet, stripeFetch, cloudflareFetch, coolify: { getApp: async () => ({ status: 'running:healthy' }) }, domainOptions: { sleep: async () => {} } });
+  const s0 = { certCheck: async () => true };
+  const srv = createApp(cfg, { log: quiet, stripeFetch, cloudflareFetch, coolify: { getApp: async () => ({ status: 'running:healthy' }) }, domainOptions: { sleep: async () => {}, certCheck: (...a) => s0.certCheck(...a) } });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   t.after(() => { srv.closeAllConnections?.(); srv.close(); });
   const url = `http://127.0.0.1:${srv.address().port}`;
@@ -110,7 +111,7 @@ async function setup(t, { registerFails = false, sandbox = false } = {}) {
   // Plans are read from the shared record just after start-up: wait until Pat's is known.
   await until(async () => /<b>Pro<\/b> plan/.test(await (await fetch(url, { headers: { cookie: session('pat@outlook.com') } })).text()));
   const hook = (event) => { const body = JSON.stringify(event); return fetch(`${url}/stripe/webhook`, { method: 'POST', body, headers: { 'stripe-signature': signed(body) } }); };
-  return { cfg, url, session, csrfOf, app, user, until, hook, subs, stripe, cf, records, registered, traefik };
+  return { srv, s0, cfg, url, session, csrfOf, app, user, until, hook, subs, stripe, cf, records, registered, traefik };
 }
 
 const domainSub = (over = {}) => ({ id: 'sub_dom', customer: 'cus_sub_pat', status: 'active', metadata: { kind: 'domain', domain: 'patsbakery.com', slug: 'bakery', email: 'pat@outlook.com' }, items: { data: [{ price: { id: 'price_dyn', unit_amount: 1100, currency: 'gbp' } }] }, ...over });
@@ -192,6 +193,38 @@ test('a Pro owner searches, pays through Stripe, and the domain is registered, p
   assert.equal(r.status, 400);
   assert.equal((await s.app('bakery')).domain.host, 'patsbakery.com');
 
+  // Move it to another of Pat's apps. Sam's app is refused.
+  const all = JSON.parse(await fs.readFile(path.join(s.cfg.dataDir, 'apps.json'), 'utf8'));
+  all.apps.shop = { ...all.apps.blog, slug: 'shop', name: 'shop', url: 'https://shop.apps.example.com', createdBy: 'pat@outlook.com', coolifyUuid: 'uuid-shop' };
+  await fs.writeFile(path.join(s.cfg.dataDir, 'apps.json'), JSON.stringify(all));
+  const move = async (to) => fetch(`${s.url}/apps/bakery/domain/move`, { method: 'POST', headers: { cookie: pat, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ to, csrf: await s.csrfOf(pat) }), redirect: 'manual' });
+  assert.equal((await move('blog')).status, 400);
+  assert.equal((await s.app('bakery')).domain.host, 'patsbakery.com');
+  html = await (await fetch(s.url, { headers: { cookie: pat } })).text();
+  assert.match(html, /Move to another app/);
+  assert.match(html, /<option value="shop">shop<\/option>/);
+  assert.doesNotMatch(html, /<option value="blog">/);
+  r = await move('shop');
+  assert.equal(r.headers.get('location'), '/#app-shop');
+  assert.equal((await s.app('shop')).domain.host, 'patsbakery.com');
+  assert.equal((await s.app('shop')).bought.subscription, 'sub_dom');
+  assert.equal((await s.app('bakery')).domain, undefined);
+  assert.equal((await s.app('bakery')).bought, undefined);
+  assert.match(await fs.readFile(path.join(s.traefik, 'af-shop.yml'), 'utf8'), /Host\(`patsbakery\.com`\)/);
+  assert.doesNotMatch(await fs.readFile(path.join(s.traefik, 'af-bakery.yml'), 'utf8'), /patsbakery\.com/);
+
+  // Stripe still names the old app: the change finds the domain where it now is.
+  s.subs.set('sub_dom', domainSub({ cancel_at_period_end: true }));
+  await s.hook({ type: 'customer.subscription.updated', data: { object: { id: 'sub_dom' } } });
+  assert.equal((await s.app('shop')).bought.status, 'ending');
+  assert.equal((await s.app('bakery')).bought, undefined);
+  s.subs.set('sub_dom', domainSub());
+  await s.hook({ type: 'customer.subscription.updated', data: { object: { id: 'sub_dom' } } });
+  await move('bakery');
+  assert.equal((await s.app('shop')).bought.status, 'active');
+  const back = await fetch(`${s.url}/apps/shop/domain/move`, { method: 'POST', headers: { cookie: pat, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ to: 'bakery', csrf: await s.csrfOf(pat) }), redirect: 'manual' });
+  assert.equal(back.headers.get('location'), '/#app-bakery');
+
   // The year runs out and the subscription ends: the app stops answering on it.
   s.subs.set('sub_dom', domainSub({ status: 'canceled' }));
   await s.hook({ type: 'customer.subscription.deleted', data: { object: { id: 'sub_dom' } } });
@@ -248,4 +281,20 @@ test('test mode uses Cloudflare\'s test registrar and never points or routes any
   assert.ok(s.cf.every((x) => !x.path.includes('/registrar/')), 'only the test registrar was called');
   assert.ok(s.cf.some((x) => x.path === '/accounts/acc1/registrar-sandbox/registrations'));
   assert.equal(s.records.length, 0);
+});
+
+test('a bought domain without a certificate has its route rewritten so the proxy asks again', async (t) => {
+  const s = await setup(t);
+  let asked = 0;
+  s.s0.certCheck = async (host, ip) => { asked++; assert.deepEqual([host, ip], ['patsbakery.com', '203.0.113.7']); return false; };
+  s.subs.set('sub_dom', domainSub());
+  await s.hook({ type: 'customer.subscription.created', data: { object: { id: 'sub_dom' } } });
+  await s.until(async () => (await s.app('bakery')).bought?.status === 'active');
+  await s.srv.domains.sweep();
+  await s.srv.domains.sweep(); // too soon to ask again
+  assert.equal((await s.app('bakery')).bought.certTries, 1);
+  assert.match(await fs.readFile(path.join(s.traefik, 'af-bakery.yml'), 'utf8'), /patsbakery\.com/);
+  s.s0.certCheck = async () => true;
+  await s.srv.domains.sweep();
+  assert.equal((await s.app('bakery')).bought.certOk, true);
 });

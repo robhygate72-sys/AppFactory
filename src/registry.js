@@ -100,6 +100,12 @@ export function createRegistry(dataDir) {
       await save();
       return data;
     },
+    // Several apps in one write, so a change that spans them is never half saved.
+    async putAll(...list) {
+      const { apps } = await load();
+      for (const app of list) apps[app.slug] = app;
+      await save();
+    },
     async remove(slug) {
       delete (await load()).apps[slug];
       await save();

@@ -28,6 +28,18 @@
 // A registration can't be refunded or undone, so every step can be repeated safely:
 // Cloudflare treats the domain name as the key, and the state is kept on the app's record.
 import dns from 'node:dns/promises';
+import tls from 'node:tls';
+
+// Does this server hold a trusted certificate for the name? null: couldn't tell.
+export function checkCert(host, ip, timeoutMs = 8000) {
+  return new Promise((resolve) => {
+    const socket = tls.connect({ host: ip, port: 443, servername: host, rejectUnauthorized: false });
+    const done = (value) => { socket.destroy(); resolve(value); };
+    socket.setTimeout(timeoutMs, () => done(null));
+    socket.once('secureConnect', () => done(socket.authorized));
+    socket.once('error', () => done(null));
+  });
+}
 
 const LIVE = new Set(['active', 'trialing', 'past_due']);
 const NAME_RE = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.){1,3}[a-z]{2,24}$/;
@@ -48,7 +60,7 @@ export function yearlyPrice(cfg, pricing) {
   return { usd, amount: whole * 100 };
 }
 
-export function createDomains({ cfg, registry, billing, gate, limits, fetchImpl = fetch, log = console, now = () => Date.now(), lookup = (host) => dns.lookup(host, { family: 4 }), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = [3000, 5000, 8000, 12000, 20000, 30000] }) {
+export function createDomains({ cfg, registry, billing, gate, limits, fetchImpl = fetch, log = console, now = () => Date.now(), lookup = (host) => dns.lookup(host, { family: 4 }), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = [3000, 5000, 8000, 12000, 20000, 30000], certCheck = checkCert }) {
   const norm = (e) => String(e || '').trim().toLowerCase();
   const enabled = () => !!cfg.cloudflareApiToken && !!cfg.cloudflareAccountId && billing.enabled();
   const registrar = () => `/accounts/${cfg.cloudflareAccountId}/${cfg.cloudflareSandbox ? 'registrar-sandbox' : 'registrar'}`;
@@ -277,6 +289,26 @@ export function createDomains({ cfg, registry, billing, gate, limits, fetchImpl 
     return job;
   }
 
+  // The proxy asks for a new name's certificate as soon as its route is written, often
+  // before the name can be seen everywhere, and doesn't ask again by itself. Taking the
+  // name off the route and putting it back makes it ask. Spaced out and limited, because
+  // Let's Encrypt limits failed attempts.
+  async function ensureCert(slug) {
+    let app = await registry.get(slug);
+    const d = app?.bought;
+    if (!d || d.certOk || !app.domain?.bought || !app.domain.live || !app.steps?.gated) return;
+    const ok = await certCheck(d.name, await serverIp());
+    if (ok) return void (await save(slug, { certOk: true }));
+    if (ok !== false || (d.certTries || 0) >= 8 || now() - (d.certTriedAt || 0) < 15 * 60 * 1000) return;
+    app = await save(slug, { certTries: (d.certTries || 0) + 1, certTriedAt: now() });
+    log.info?.(`[domains] ${d.name}: no certificate yet, asking again`);
+    await gate.writeRoute({ ...app, domain: undefined });
+    await sleep(10000);
+    // Read again: the domain may have been moved or removed meanwhile.
+    const fresh = await registry.get(slug);
+    if (fresh) await gate.writeRoute(fresh);
+  }
+
   async function setRenew(name, on) {
     try {
       await cf('PATCH', `${registrar()}/registrations/${name}`, { auto_renew: on });
@@ -291,8 +323,10 @@ export function createDomains({ cfg, registry, billing, gate, limits, fetchImpl 
   async function onSubscription(sub) {
     const meta = sub?.metadata || {};
     const name = cleanDomain(meta.domain);
-    const app = await registry.get(String(meta.slug || ''));
     if (!name || !sub.id) return;
+    // The domain may have been moved since it was bought, so the app that holds this
+    // subscription comes before the one named at checkout.
+    const app = (await registry.all()).find((a) => a.bought?.subscription === sub.id) || (await registry.get(String(meta.slug || '')));
     if (!app || norm(app.createdBy) !== norm(meta.email)) return log.error?.(`[domains] ${sub.id} paid for ${name}, but app ${meta.slug} isn't there. Refund it in Stripe.`);
     const d = app.bought;
     const live = LIVE.has(sub.status);
@@ -337,7 +371,8 @@ export function createDomains({ cfg, registry, billing, gate, limits, fetchImpl 
       const s = await billing.stripe('GET', `/checkout/sessions/${encodeURIComponent(sessionId)}?expand[]=subscription`);
       if (norm(s.client_reference_id) !== norm(user.email) || s.status !== 'complete' || s.subscription?.metadata?.kind !== 'domain') return null;
       await onSubscription(s.subscription);
-      return { slug: s.subscription.metadata.slug, domain: s.subscription.metadata.domain };
+      const held = (await registry.all()).find((a) => a.bought?.subscription === s.subscription.id);
+      return { slug: held?.slug || s.subscription.metadata.slug, domain: s.subscription.metadata.domain };
     },
     // The app is being removed: stop paying for its domain. The name stays registered
     // until the year runs out.
@@ -350,7 +385,10 @@ export function createDomains({ cfg, registry, billing, gate, limits, fetchImpl 
     // Finish anything a restart or a slow registry interrupted.
     async sweep() {
       if (!enabled()) return;
-      for (const app of await registry.all()) if (app.bought?.status === 'registering') await fulfil(app.slug).catch((e) => log.error?.(`[domains] ${e.message}`));
+      for (const app of await registry.all()) {
+        const step = app.bought?.status === 'registering' ? fulfil : ['active', 'ending'].includes(app.bought?.status) ? ensureCert : null;
+        if (step) await step(app.slug).catch((e) => log.error?.(`[domains] ${e.message}`));
+      }
     },
     // For the Admin page.
     async status() {

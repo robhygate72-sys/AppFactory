@@ -580,7 +580,18 @@ function openSection(app, { user, canManage }) {
 // The app's own web address (a Pro feature). Either the owner buys a domain here, which
 // App Factory registers, points at the app and renews yearly on top of the plan; or they
 // bring one they already own, by pointing it at the app's App Factory address.
-function domainSection(app, { user, lim, domainInfo }) {
+// Move this app's own web address to another of the owner's apps that hasn't one.
+function moveDomainForm(app, { user, targets }) {
+  if (!app.domain?.host || app.bought?.status === 'registering') return '';
+  const same = (e) => String(e || '').toLowerCase();
+  const list = targets.filter((a) => a.slug !== app.slug && same(a.createdBy) === same(app.createdBy) && a.coolifyUuid && a.steps?.gated && !a.domain?.host);
+  if (!list.length) return '';
+  return `<h4 style="margin:14px 0 4px">Move to another app</h4>
+<form method="post" action="/apps/${esc(app.slug)}/domain/move" class="row" style="align-items:center" onsubmit="return confirm('Move ${esc(app.domain.host)} to ' + this.to.options[this.to.selectedIndex].text + '? It stops opening this app.')"><input type="hidden" name="csrf" value="${esc(user.csrf)}">
+<select name="to" required aria-label="App to move ${esc(app.domain.host)} to" style="flex:3"><option value="">Choose an app</option>${list.map((a) => `<option value="${esc(a.slug)}">${esc(a.name)}</option>`).join('')}</select><button style="flex:0 0 auto;min-width:0">Move</button></form>`;
+}
+
+function domainSection(app, { user, lim, domainInfo, targets = [] }) {
   const d = app.domain?.host || '';
   const allowed = !lim || lim.customDomains;
   const target = new URL(app.url).host;
@@ -599,7 +610,7 @@ function domainSection(app, { user, lim, domainInfo }) {
     }[b.status] || '';
     return `<details>${sum('Own web address', esc(b.name))}
 <p class="meta" style="margin:8px 0">${state}</p>
-<p class="meta" style="margin:0">${b.amount ? `Bought here: ${esc(price(b))}, on top of your plan. ` : ''}${b.status === 'active' ? 'To stop renewing it, cancel it under <b>Billing</b> at the top of this page.' : ''}</p></details>`;
+<p class="meta" style="margin:0">${b.amount ? `Bought here: ${esc(price(b))}, on top of your plan. ` : ''}${b.status === 'active' ? 'To stop renewing it, cancel it under <b>Billing</b> at the top of this page.' : ''}</p>${moveDomainForm(app, { user, targets })}</details>`;
   }
 
   // Buy one (only while the app has no address of its own).
@@ -626,7 +637,7 @@ ${buy}<p class="meta" style="margin:8px 0">At your domain provider, add a <b>CNA
 ${app.domain?.note ? `<div class="note">${esc(app.domain.note)}</div>` : ''}
 <form method="post" action="/apps/${esc(app.slug)}/domain" class="row" style="margin-top:8px;align-items:center">${csrf}
 <input name="domain" value="${esc(d)}" placeholder="app.yourname.com" autocomplete="off" autocapitalize="off" spellcheck="false" style="flex:3"><button style="flex:0 0 auto;min-width:0">Save</button></form>
-<p class="meta" style="margin:6px 0 0">Leave it empty and save to remove it.</p></details>`;
+<p class="meta" style="margin:6px 0 0">Leave it empty and save to remove it.</p>${moveDomainForm(app, { user, targets })}</details>`;
 }
 
 // "Build with Claude" from an AI chat: opens Claude with the first message written. Claude
@@ -636,7 +647,7 @@ export function chatLink(app, cfg) {
   return `https://claude.ai/new?q=${encodeURIComponent(connectorPrompt(app, { cfg }))}`;
 }
 
-function appCard(app, { user, cfg, live, perms, review, profile, storageReady, connected = false, refCode, limitsOf, isOver, domainInfo = null, androidInfo = null, readOnly = false, health = null }) {
+function appCard(app, { user, cfg, live, perms, review, profile, storageReady, connected = false, refCode, limitsOf, isOver, domainInfo = null, androidInfo = null, readOnly = false, health = null, targets = [] }) {
   const canManage = perms ? perms.canManage(app) : user.isAdmin || app.createdBy === user.email;
   const canEdit = perms ? perms.canEdit(app) : canManage;
   const linked = !!(profile?.verified && profile.githubUser);
@@ -675,7 +686,7 @@ function appCard(app, { user, cfg, live, perms, review, profile, storageReady, c
     set && canManage ? secretsSection(app, { user }) : '',
     set ? storageSection(app, { user, canManage, storageReady }) : '',
     set && (!lim || lim.openPaths) ? openSection(app, { user, canManage }) : '',
-    set && canManage && PUBLIC_APPS ? domainSection(app, { user, lim, domainInfo }) : '',
+    set && canManage && PUBLIC_APPS ? domainSection(app, { user, lim, domainInfo, targets }) : '',
     set && canManage ? androidSection(app, { user, cfg, planLimits, androidInfo }) : '',
     user.isAdmin ? removeSection(app, { user }) : '',
   ].join('');
@@ -807,7 +818,7 @@ export function homePage({ user, cfg, apps, live, error, notice, form = {}, miss
   const editing = apps.filter((a) => a.createdBy !== user.email && (a.editors || []).some((e) => e.email === user.email));
   const others = apps.filter((a) => a.createdBy !== user.email && !editing.includes(a));
   const connected = !!connector?.connections?.length;
-  const card = (a) => appCard(a, { user, cfg, live: live[a.slug], perms, review: reviews[a.slug], profile, storageReady, connected, refCode, limitsOf, isOver, domainInfo, androidInfo, readOnly, health: health?.apps[a.slug] });
+  const card = (a) => appCard(a, { user, cfg, live: live[a.slug], perms, review: reviews[a.slug], profile, storageReady, connected, refCode, limitsOf, isOver, domainInfo, androidInfo, readOnly, health: health?.apps[a.slug], targets: apps });
   const mayCreate = cfg.githubOptional || (profile.verified && profile.githubUser) || user.isAdmin;
   const planName = plan?.id ? plan.id.charAt(0).toUpperCase() + plan.id.slice(1) : '';
   return layout({

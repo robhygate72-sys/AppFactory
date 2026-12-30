@@ -512,12 +512,43 @@ export function createApp(cfg = loadConfig(), deps = {}) {
         } catch {
           note = `${parsed.host} couldn't be found yet. Add a CNAME record for it that points to ${target}. It starts working within an hour of that.`;
         }
-        app.domain = { host: parsed.host, live: true, note, by: user.email, at: new Date().toISOString() };
+        app.domain = { host: parsed.host, live: true, note, by: user.email, at: new Date().toISOString(), ...(app.domain?.bought ? { bought: true } : {}) };
       }
       await registry.put(app);
       if (app.steps?.gated) await gate.writeRoute(app);
       (deps.log || console).info?.(`[domain] ${user.email} set ${app.slug} to ${parsed.host || 'no domain'}`);
       return { app, host: parsed.host || null, note };
+    },
+    // Move an own web address (bought here or brought) from one app to another of the
+    // same owner. A bought one keeps its yearly subscription.
+    async moveDomain(app, user, toSlug) {
+      const to = await registry.get(String(toSlug || ''));
+      if (!to || !editors.canManage(to, user)) return { error: `${app.name}: no app of yours by the name "${String(toSlug || '').slice(0, 40)}".` };
+      if (to.slug === app.slug) return { error: `${app.name}: choose a different app.` };
+      const host = app.domain?.host;
+      if (!host) return { error: `${app.name} has no web address of its own to move.` };
+      if (app.bought?.status === 'registering') return { error: `${app.name}: ${app.bought.name} is still being set up. Try again in a few minutes.` };
+      const same = (a) => String(a || '').trim().toLowerCase();
+      if (same(to.createdBy) !== same(app.createdBy)) return { error: `${app.name}: a domain can only move between apps with the same owner.` };
+      if (!limits.forApp(to).customDomains) return { error: `${app.name}: an own web address is part of Pro.`, upgrade: true };
+      if (!to.coolifyUuid || !to.steps?.gated) return { error: `${to.name} has to finish setting up first.` };
+      if (to.domain?.host) return { error: `${to.name} already answers on ${to.domain.host}. Move or remove that first.` };
+      if (domains.current(to)) return { error: `${to.name} already has ${to.bought.name}.` };
+      const bought = app.domain.bought ? app.bought : null;
+      to.domain = { ...app.domain, live: true, by: user.email, at: new Date().toISOString() };
+      // A CNAME still pointing at the old app's address reaches the same server.
+      to.domain.note = null;
+      delete app.domain;
+      if (bought) {
+        to.bought = bought;
+        delete app.bought;
+      }
+      await registry.putAll(app, to);
+      // The old route goes first, so two apps never claim the same host.
+      if (app.steps?.gated) await gate.writeRoute(app);
+      await gate.writeRoute(to);
+      (deps.log || console).info?.(`[domain] ${user.email} moved ${host} from ${app.slug} to ${to.slug}`);
+      return { app, to, host };
     },
     // Settings chosen when the app was made that need it to be set up first (review needs
     // its repo, storage its server). Applied once, when setup finishes.
@@ -1310,6 +1341,16 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       return redirect(res, `/#app-${app.slug}`);
     }
 
+    // Move the app's own web address to another of the owner's apps.
+    const mv = p.match(/^\/apps\/([a-z0-9-]+)\/domain\/move$/);
+    if (mv && req.method === 'POST') {
+      const app = await ownedApp(res, user, mv[1], 'manage');
+      if (!app) return;
+      const r = await ops.moveDomain(app, user, form.to);
+      if (r.error) return renderHome(res, user, { error: r.error, status: 400 });
+      return redirect(res, `/#app-${r.to.slug}`);
+    }
+
     // All of an app's secrets on one page: edit any, add one, and remove the unused.
     const sp = p.match(/^\/apps\/([a-z0-9-]+)\/secrets$/);
     if (sp && req.method === 'GET') {
@@ -1515,6 +1556,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   server.connector = connector;
   server.android = android;
   server.health = health;
+  server.domains = domains;
   return server;
 }
 
