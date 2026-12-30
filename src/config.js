@@ -99,6 +99,11 @@ export function loadConfig(env = process.env) {
     capacityMemoryMb: Number(env.CAPACITY_MEMORY_MB || 0),
     capacityReserveMb: Number(env.CAPACITY_RESERVE_MB || 1536),
     capacityOvercommit: Number(env.CAPACITY_OVERCOMMIT || 1.5),
+    // Warnings that the server is nearly full (src/alerts.js).
+    capacityAlertPercent: Number(env.CAPACITY_ALERT_PERCENT || 80),
+    alertEmails: list(env.ALERT_EMAILS),
+    callmebotPhone: (env.CALLMEBOT_PHONE || '').replace(/[^0-9+]/g, ''),
+    callmebotApiKey: (env.CALLMEBOT_APIKEY || '').trim(),
     // New apps and builds stop when the server has less free disk than this.
     diskMinFreeGb: Number(env.DISK_MIN_FREE_GB || 5),
     // Days after a plan ends before its owner's apps are paused. 0 = never pause.

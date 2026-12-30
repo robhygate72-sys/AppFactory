@@ -1334,7 +1334,7 @@ ${shareScript}${helpWidget({ cfg })}</body></html>`;
 
 // Admin: what each plan may use, how full the server is, the build queue, and every app
 // against its plan.
-export function limitsPage({ user, cfg, fields, plans = [], overrides = {}, report, notice, error }) {
+export function limitsPage({ user, cfg, fields, plans = [], overrides = {}, report, notice, error, alerting = null }) {
   const csrf = `<input type="hidden" name="csrf" value="${esc(user.csrf)}">`;
   const c = report.capacity;
   const pct = (n, of) => (of > 0 ? Math.min(100, Math.round((n / of) * 100)) : 0);
@@ -1363,6 +1363,8 @@ ${notice ? `<div class="note" style="margin-bottom:14px">${esc(notice)}</div>` :
 <tr><th>Build queue</th><td>${q ? `${q.running.length} building${q.running.length ? ` (${q.running.map((x) => esc(x.slug)).join(', ')})` : ''}, ${q.waiting.length} waiting${q.waiting.length ? ` (${q.waiting.map((x) => esc(x.slug)).join(', ')})` : ''}. At most ${esc(q.max)} at once.${q.held ? ` <span class="pill warn">Held</span> <span class="meta">${esc(q.held)}</span>` : ''}` : '<span class="meta">off</span>'}</td></tr>
 <tr><th>Last checks</th><td>${report.last.at ? `${when(report.last.at)} UTC` : '<span class="meta">not run yet</span>'}${report.last.actions.length ? `<div class="meta">${report.last.actions.map(esc).join('<br>')}</div>` : ''}${report.last.problems.length ? `<div class="err">${report.last.problems.map(esc).join('<br>')}</div>` : ''}
 <form method="post" action="/admin/limits/check" style="margin-top:6px">${csrf}<button class="ghost small">Run the checks now</button></form></td></tr>
+${alerting ? `<tr><th>Nearly full warnings</th><td>Sent at ${esc(cfg.capacityAlertPercent)}% of the memory above, or when disk or free memory runs low.<div class="meta">Email: ${alerting.email.length ? esc(alerting.email.join(', ')) : 'not set up'}. WhatsApp: ${alerting.whatsapp ? 'set up' : 'not set up (CALLMEBOT_PHONE and CALLMEBOT_APIKEY)'}.</div>
+<form method="post" action="/admin/limits/test-alert" style="margin-top:6px">${csrf}<button class="ghost small">Send a test alert</button></form></td></tr>` : ''}
 </table></div>
 <h2>Plans</h2>
 ${plans.length ? plans.map(planForm).join('') : '<p class="meta">No plans are set (PLANS). People let in by the settings keep MAX_APPS_PER_USER and APP_MEMORY_LIMIT.</p>'}
