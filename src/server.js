@@ -361,7 +361,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
         missing_settings: missingSettings(cfg),
         sign_in_gate: gateReady === true ? 'connected' : String(gateReady),
         shared_storage: storage.ok ? 'connected' : (storage.error || storage.reason || 'not set up'),
-        buying_domains: !dom.on ? `off: ${dom.why}` : dom.error ? `error: ${dom.error}` : { mode: dom.sandbox ? 'test (Cloudflare\'s test registrar)' : 'live', currency: dom.currency || null, server_ip: dom.ip || null, registered_in_cloudflare: dom.registered ?? null, apps: (dom.apps || []).map((a) => ({ app: a.slug, domain: a.name, status: a.status, ...(a.error ? { error: a.error } : {}), ...(a.refundDue ? { refund_due: a.by } : {}) })) },
+        buying_domains: !dom.on ? `off: ${dom.why}` : dom.error ? `error: ${dom.error}` : { mode: dom.sandbox ? 'test (Cloudflare\'s test registrar)' : 'live', currency: dom.currency || null, server_ip: dom.ip || null, registered_in_cloudflare: dom.registered ?? null, apps: (dom.apps || []).map((a) => ({ app: a.slug, domain: a.name, status: a.status, certificate: a.certificate, ...(a.error ? { error: a.error } : {}), ...(a.refundDue ? { refund_due: a.by } : {}) })) },
       };
     },
     maxApps,

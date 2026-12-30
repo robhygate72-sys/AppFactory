@@ -291,17 +291,30 @@ export function createDomains({ cfg, registry, billing, gate, limits, fetchImpl 
 
   // The proxy asks for a new name's certificate as soon as its route is written, often
   // before the name can be seen everywhere, and doesn't ask again by itself. Taking the
-  // name off the route and putting it back makes it ask. Spaced out and limited, because
-  // Let's Encrypt limits failed attempts.
+  // name off the route and putting it back makes it ask. This covers every own web
+  // address, bought or brought. Every 15 minutes at first, then once a day for as long
+  // as it takes, because Let's Encrypt limits failed attempts.
+  const saveDomain = async (slug, host, patch) => {
+    const app = await registry.get(slug);
+    if (app?.domain?.host !== host) return null;
+    app.domain = { ...app.domain, ...patch };
+    await registry.put(app);
+    return app;
+  };
   async function ensureCert(slug) {
-    let app = await registry.get(slug);
-    const d = app?.bought;
-    if (!d || d.certOk || !app.domain?.bought || !app.domain.live || !app.steps?.gated) return;
-    const ok = await certCheck(d.name, await serverIp());
-    if (ok) return void (await save(slug, { certOk: true }));
-    if (ok !== false || (d.certTries || 0) >= 8 || now() - (d.certTriedAt || 0) < 15 * 60 * 1000) return;
-    app = await save(slug, { certTries: (d.certTries || 0) + 1, certTriedAt: now() });
-    log.info?.(`[domains] ${d.name}: no certificate yet, asking again`);
+    const d = (await registry.get(slug))?.domain;
+    if (!d?.host || d.certOk || !d.live) return;
+    const tries = d.certTries || 0;
+    if (now() - (d.certTriedAt || 0) < (tries < 8 ? 15 * 60 * 1000 : 24 * 3600 * 1000)) return;
+    const ip = await serverIp();
+    // A name that doesn't point here can't get a certificate: asking would waste a try.
+    if ((await lookup(d.host).then((x) => x.address, () => null)) !== ip) return;
+    const ok = await certCheck(d.host, ip);
+    if (ok) return void (await saveDomain(slug, d.host, { certOk: true }));
+    if (ok !== false) return;
+    const app = await saveDomain(slug, d.host, { certTries: tries + 1, certTriedAt: now() });
+    if (!app) return;
+    log.info?.(`[domains] ${d.host}: no certificate yet, asking again`);
     await gate.writeRoute({ ...app, domain: undefined });
     await sleep(10000);
     // Read again: the domain may have been moved or removed meanwhile.
@@ -382,12 +395,12 @@ export function createDomains({ cfg, registry, billing, gate, limits, fetchImpl 
       await setRenew(d.name, false);
       try { await billing.stripe('DELETE', `/subscriptions/${encodeURIComponent(d.subscription)}`); } catch (e) { log.error?.(`[domains] could not cancel ${d.subscription}: ${e.message}`); }
     },
-    // Finish anything a restart or a slow registry interrupted.
+    // Finish anything a restart or a slow registry interrupted, and chase certificates.
     async sweep() {
-      if (!enabled()) return;
       for (const app of await registry.all()) {
-        const step = app.bought?.status === 'registering' ? fulfil : ['active', 'ending'].includes(app.bought?.status) ? ensureCert : null;
-        if (step) await step(app.slug).catch((e) => log.error?.(`[domains] ${e.message}`));
+        const failed = (e) => log.error?.(`[domains] ${app.slug}: ${e.message}`);
+        if (enabled() && app.bought?.status === 'registering') await fulfil(app.slug).catch(failed);
+        else if (app.domain?.host && app.steps?.gated) await ensureCert(app.slug).catch(failed);
       }
     },
     // For the Admin page.
@@ -397,7 +410,7 @@ export function createDomains({ cfg, registry, billing, gate, limits, fetchImpl 
       try { out.ip = await serverIp(); } catch (e) { out.error = e.message; }
       try { out.registered = ((await cf('GET', `${registrar()}/registrations`)).result || []).length; } catch (e) { out.error = e.message; }
       try { out.currency = (await currency()).toUpperCase(); } catch { /* shown without */ }
-      out.apps = (await registry.all()).filter((a) => a.bought).map((a) => ({ slug: a.slug, ...a.bought }));
+      out.apps = (await registry.all()).filter((a) => a.bought).map((a) => ({ slug: a.slug, ...a.bought, certificate: a.domain?.certOk ? 'ok' : 'not seen yet' }));
       return out;
     },
   };

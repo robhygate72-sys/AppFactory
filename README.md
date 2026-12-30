@@ -252,6 +252,7 @@ Where paid plans are on and Cloudflare is set up, owners whose plan includes an 
 - **Payment first.** Searching and choosing registers nothing. The name is registered only after Stripe confirms payment, because a registration can't be refunded. It is then pointed at the server (an A record, not proxied) and becomes the app's own web address, behind the same sign-in gate. The purchase is kept on the app as `bought`; while it lasts, the name can't be changed through the "domain you already own" form.
 - **If registration fails after payment** the Stripe subscription is cancelled and the Admin page shows who to refund. Refunds are made by hand in Stripe.
 - **Cancelling.** The owner cancels under **Billing**. Auto-renew is turned off at Cloudflare straight away; the name keeps working until the paid year ends, then the app stops answering on it. Cloudflare renews up to 30 days before a name expires, so a customer whose yearly payment then fails has had a renewal the operator paid for.
+- **Certificates.** Every own web address, bought or brought, that points at the server and has no trusted certificate is asked for again every 15 minutes (8 times), then once a day.
 - **Moving.** The owner can move a domain, bought or brought, to another of their own apps from the app's **Own web address** row, or by asking their AI (`move_own_web_address`). A bought domain keeps its subscription.
 - **Limits.** One own web address per app. A Cloudflare account holds at most 500 registered domains.
 

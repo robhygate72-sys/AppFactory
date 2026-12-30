@@ -98,8 +98,8 @@ async function setup(t, { certCheck = async () => true, registerFails = false, s
     apps: { bakery: mk('bakery', 'pat@outlook.com'), blog: mk('blog', 'sam@outlook.com') },
     users: { 'pat@outlook.com': { subscription: sub('sub_pat', 'pro'), terms: { version: TERMS_VERSION } }, 'sam@outlook.com': { subscription: sub('sub_sam', 'starter'), terms: { version: TERMS_VERSION } }, 'rob@gmail.com': { terms: { version: TERMS_VERSION } } },
   }));
-  const s0 = { certCheck: async () => true };
-  const srv = createApp(cfg, { log: quiet, stripeFetch, cloudflareFetch, coolify: { getApp: async () => ({ status: 'running:healthy' }) }, domainOptions: { sleep: async () => {}, certCheck: (...a) => s0.certCheck(...a) } });
+  const s0 = { certCheck: async () => true, address: '203.0.113.7', later: 0 };
+  const srv = createApp(cfg, { log: quiet, stripeFetch, cloudflareFetch, coolify: { getApp: async () => ({ status: 'running:healthy' }) }, domainOptions: { sleep: async () => {}, certCheck: (...a) => s0.certCheck(...a), lookup: async () => ({ address: s0.address }), now: () => Date.now() + s0.later } });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   t.after(() => { srv.closeAllConnections?.(); srv.close(); });
   const url = `http://127.0.0.1:${srv.address().port}`;
@@ -292,9 +292,27 @@ test('a bought domain without a certificate has its route rewritten so the proxy
   await s.until(async () => (await s.app('bakery')).bought?.status === 'active');
   await s.srv.domains.sweep();
   await s.srv.domains.sweep(); // too soon to ask again
-  assert.equal((await s.app('bakery')).bought.certTries, 1);
+  assert.equal((await s.app('bakery')).domain.certTries, 1);
   assert.match(await fs.readFile(path.join(s.traefik, 'af-bakery.yml'), 'utf8'), /patsbakery\.com/);
   s.s0.certCheck = async () => true;
+  s.s0.later = 16 * 60 * 1000;
   await s.srv.domains.sweep();
-  assert.equal((await s.app('bakery')).bought.certOk, true);
+  assert.equal((await s.app('bakery')).domain.certOk, true);
+  assert.equal((await s.app('bakery')).domain.certTries, 1);
+  assert.equal(asked, 1);
+});
+
+test('a brought domain is chased for a certificate only once it points here', async (t) => {
+  const s = await setup(t);
+  const all = JSON.parse(await fs.readFile(path.join(s.cfg.dataDir, 'apps.json'), 'utf8'));
+  all.apps.bakery.domain = { host: 'shop.patsown.com', live: true };
+  await fs.writeFile(path.join(s.cfg.dataDir, 'apps.json'), JSON.stringify(all));
+  s.s0.certCheck = async () => false;
+  s.s0.address = '198.51.100.1';
+  await s.srv.domains.sweep();
+  assert.equal((await s.app('bakery')).domain.certTries, undefined);
+  s.s0.address = '203.0.113.7';
+  await s.srv.domains.sweep();
+  assert.equal((await s.app('bakery')).domain.certTries, 1);
+  assert.match(await fs.readFile(path.join(s.traefik, 'af-bakery.yml'), 'utf8'), /shop\.patsown\.com/);
 });
