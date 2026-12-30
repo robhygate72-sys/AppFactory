@@ -350,6 +350,8 @@ Building is the heaviest thing the server does, so `MAX_CONCURRENT_BUILDS` (defa
 
 ### Capacity
 
+**Nearly full warnings.** The operator is emailed (`ALERT_EMAILS`, else `ADMIN_EMAILS`) and, with `CALLMEBOT_PHONE` and `CALLMEBOT_APIKEY` set, sent a WhatsApp when promised memory reaches `CAPACITY_ALERT_PERCENT` (80) or disk or free memory runs low, again when the server is full, and every 3 days while it stays that way. **Send a test alert** is on `/admin/limits`.
+
 Memory is promised to apps by their limits. The server can promise `(its memory - CAPACITY_RESERVE_MB) x CAPACITY_OVERCOMMIT`: by default 1536 MB is kept back for Coolify, the proxy, the database server and one build, and the rest is promised 1.5 times over, because apps rarely use their whole limit at once. On a 4 GB server that is about 3.5 GB: 13 Starter apps, or 6 Pro apps. When it is full, or the disk is low, creating an app is refused and **choosing a plan is refused before Stripe is opened**, so nobody pays for an app there is no room to run. /admin/limits shows how full the server is. To add room, move to a bigger server (and raise nothing else), or raise `CAPACITY_OVERCOMMIT` if the apps turn out to use little.
 
 App Factory can't see how much memory each app really uses, only its limit: Coolify's server metrics show actual use.

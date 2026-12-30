@@ -92,6 +92,8 @@ export function createMailer({ cfg, fetchImpl = fetch, log = console, now = () =
     },
     // Tell each newly added person. Never throws: returns { sent: [], notSent: [] } so
     // the owner can be told who still needs the link.
+    // A warning to the operator (src/alerts.js).
+    alert: ({ to, subject, lines }) => send({ to, subject, lines }),
     async invite(kind, app, emails, by) {
       const out = { sent: [], notSent: [] };
       for (const to of emails) {
