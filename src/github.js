@@ -54,18 +54,6 @@ export function createGitHub(cfg, { sleep = (ms) => new Promise((r) => setTimeou
       }
     },
 
-    // Removing an app deletes its repo for good. Returns false when the repo was already gone.
-    async deleteRepo(owner, name) {
-      try {
-        await gh('DELETE', `/repos/${owner}/${name}`);
-        return true;
-      } catch (e) {
-        if (e.status === 404) return false;
-        if (e.status === 403) throw new GitHubError(`GitHub would not delete the repo ${owner}/${name}. App Factory's GitHub token needs the repository permission "Administration: read and write", and the organisation must allow repositories to be deleted.`, 403, e.body);
-        throw e;
-      }
-    },
-
     async userExists(username) {
       try {
         await gh('GET', `/users/${encodeURIComponent(username)}`);

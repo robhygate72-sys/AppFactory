@@ -23,7 +23,6 @@ const calls = { github: [], coolify: [] };
 const repos = new Map([['robhygate72-sys/ewater-app-template', { is_template: true, description: 'template' }]]);
 let nextIdToken = null;
 let failCoolifyCreate = false;
-let refuseRepoDelete = false;
 // Tiny git model for the fake GitHub: each branch is its list of commits (oldest first).
 const git = new Map(); // repo -> Map(branch -> [sha])
 const commitHist = new Map(); // sha -> [sha] (its history)
@@ -72,6 +71,16 @@ const fakePgConnect = async (url) => {
       if (text.includes('FROM pg_database WHERE datname = $1')) return { rowCount: fakePg.dbs.has(params[0]) ? 1 : 0, rows: [] };
       if ((m = text.match(/^CREATE ROLE "([^"]+)"/))) fakePg.roles.add(m[1]);
       if ((m = text.match(/^CREATE DATABASE "([^"]+)"/))) fakePg.dbs.add(m[1]);
+      if ((m = text.match(/^ALTER (DATABASE|ROLE) "([^"]+)" RENAME TO "([^"]+)"$/))) {
+        const set = m[1] === 'ROLE' ? fakePg.roles : fakePg.dbs;
+        set.delete(m[2]);
+        set.add(m[3]);
+      }
+      if ((m = text.match(/^DROP DATABASE IF EXISTS "([^"]+)" WITH \(FORCE\)$/))) {
+        if (fakePg.refuseDrop) throw new Error('permission denied');
+        fakePg.dbs.delete(m[1]);
+      }
+      if ((m = text.match(/^DROP ROLE IF EXISTS "([^"]+)"$/))) fakePg.roles.delete(m[1]);
       if (text.includes('pg_database_size')) return { rows: [...fakePg.dbs].sort().map((name) => ({ name, bytes: '7654321' })) };
       return { rowCount: 0, rows: [] };
     },
@@ -107,7 +116,6 @@ before(async () => {
       return json(201, { full_name: `${b.owner}/${b.name}` });
     }
     if ((m = req.url.match(/^\/repos\/([^/]+)\/([^/]+)$/)) && req.method === 'DELETE') {
-      if (refuseRepoDelete) return json(403, { message: 'Must have admin rights to Repository.' });
       return repos.delete(`${m[1]}/${m[2]}`) ? (res.writeHead(204), res.end()) : json(404, { message: 'Not Found' });
     }
     if ((m = req.url.match(/^\/repos\/([^/]+)\/([^/]+)\/branches\?/))) return json(200, [...repoGit(m[2])].map(([name, h]) => ({ name, commit: { sha: h.at(-1) } })));
@@ -519,7 +527,7 @@ test('an eWATER user creates tap_placement end to end', async () => {
   assert.match(page, /data-tab="others"( hidden)?>Others' apps/);
   assert.match(page, /<input type="search" id="q" placeholder="Search apps"/);
   // Not an admin: no Remove button
-  assert.doesNotMatch(page, /button class="danger"/);
+  assert.match(page, /button class="danger" disabled>Remove</, 'the owner can remove their own app');
 
   // Same name again is refused
   const dup = await fetch(`${factoryUrl}/apps`, {
@@ -536,9 +544,9 @@ test('an eWATER user creates tap_placement end to end', async () => {
   assert.ok(await waitFor(async () => calls.coolify.some((c) => c.method === 'POST' && c.url.startsWith('/api/v1/applications/app-tap-placement/start'))));
   assert.ok(await waitFor(async () => JSON.parse(await fs.readFile(path.join(dataDir, 'apps.json'), 'utf8')).apps['tap-placement'].status === 'ready'));
 
-  // Non-admin cannot delete
+  // The owner may remove it too, but only by typing its name.
   const del = await fetch(`${factoryUrl}/apps/tap-placement/delete`, { method: 'POST', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ csrf }) });
-  assert.equal(del.status, 403);
+  assert.equal(del.status, 400);
 });
 
 test('validation: GitHub must be connected; reserved and invalid names', async () => {
@@ -1011,29 +1019,59 @@ test('gate: a public Coolify address added behind App Factory\'s back is removed
   assert.match(page, /Protected<\/span> <b>silent-app<\/b>/);
 });
 
-test('removing an app deletes its public route', async () => {
-  const admin = await signIn({ email: 'rob@ewater.services', hd: 'ewater.services' });
-  const csrf = csrfFrom(await (await fetch(factoryUrl, { headers: { cookie: admin.cookie } })).text());
+test('an owner can remove their own app, nobody else\'s; its public route goes', async () => {
+  const remove = async (email) => {
+    const { cookie } = await signIn({ email, hd: 'ewater.services' });
+    const csrf = csrfFrom(await (await fetch(factoryUrl, { headers: { cookie } })).text());
+    return fetch(`${factoryUrl}/apps/silent-app/delete`, { method: 'POST', redirect: 'manual', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ csrf, confirm: 'silent-app' }) });
+  };
   await fs.access(path.join(traefikDir, 'af-silent-app.yml'));
-  await fetch(`${factoryUrl}/apps/silent-app/delete`, { method: 'POST', redirect: 'manual', headers: { cookie: admin.cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ csrf, confirm: 'silent-app' }) });
+  assert.ok([403, 404].includes((await remove('c@ewater.services')).status));
+  await fs.access(path.join(traefikDir, 'af-silent-app.yml'));
+  assert.equal((await remove('f@ewater.services')).status, 303);
   await assert.rejects(fs.access(path.join(traefikDir, 'af-silent-app.yml')));
 });
 
-test('removing an app deletes its repo; if GitHub refuses, the app stays listed', async () => {
-  const admin = await signIn({ email: 'rob@ewater.services', hd: 'ewater.services' });
-  const owner = cfg.githubOwner;
-  assert.equal(repos.has(`${owner}/silent-app`), false, 'the repo of the app removed above is gone');
-  assert.equal([...repos.keys()].some((k) => k.includes('silent-app')), false, 'and nothing was kept under another name');
+test('removing an app keeps its repo and deletes its database; if that fails, the app stays listed', async () => {
+  const { cookie } = await signIn({ email: 'rob@ewater.services', hd: 'ewater.services' });
+  const csrf = csrfFrom(await (await fetch(factoryUrl, { headers: { cookie } })).text());
+  const post = (url, fields = {}) => fetch(`${factoryUrl}${url}`, { method: 'POST', redirect: 'manual', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ csrf, ...fields }) });
+  const read = async () => JSON.parse(await fs.readFile(path.join(dataDir, 'apps.json'), 'utf8')).apps['short-lived'];
+  const repo = `${cfg.githubOwner}/short-lived`;
+  assert.equal(repos.has(`${cfg.githubOwner}/silent-app`), true, 'the repo of the app removed above is kept');
 
-  const { createGitHub } = await import('../src/github.js');
-  const gh = createGitHub({ githubApiUrl: cfg.githubApiUrl, githubToken: 't' });
-  assert.equal(await gh.deleteRepo(owner, 'never-existed'), false, 'a repo already gone is not an error');
-  repos.set(`${owner}/locked`, {});
-  refuseRepoDelete = true;
-  await assert.rejects(gh.deleteRepo(owner, 'locked'), /Administration: read and write/);
-  refuseRepoDelete = false;
-  assert.equal(await gh.deleteRepo(owner, 'locked'), true);
-  assert.equal(repos.has(`${owner}/locked`), false);
+  await post('/apps', { name: 'short lived' });
+  assert.ok(await waitFor(async () => (await read())?.status === 'ready'), 'ready');
+  fakePg.dbs.add('app_someone_else');
+  // Left by an older app of the same name: put aside, never handed to this one.
+  fakePg.dbs.add('app_short_lived');
+  fakePg.roles.add('app_short_lived');
+  assert.equal((await post('/apps/short-lived/storage')).status, 303);
+  assert.ok(fakePg.dbs.has('app_short_lived') && fakePg.roles.has('app_short_lived'));
+  const aside = [...fakePg.dbs].find((d) => d.startsWith('app_short_lived_old_'));
+  assert.ok(aside && fakePg.roles.has(aside), 'the old data is kept under another name');
+  // Turning storage on restarts the app. Until that is done it can't be removed: the build would
+  // put it back on the list.
+  const early = await post('/apps/short-lived/delete', { confirm: 'short lived' });
+  assert.equal(early.status, 409);
+  assert.match(await early.text(), /is being built or checked, so it was not removed/);
+  assert.ok(fakePg.dbs.has('app_short_lived'));
+  assert.match(await (await fetch(factoryUrl, { headers: { cookie } })).text(), /Its database is deleted for good/);
+
+  fakePg.refuseDrop = true;
+  assert.ok(await waitFor(async () => (await post('/apps/short-lived/delete', { confirm: 'short lived' })).status === 502), 'the failure is shown');
+  assert.ok(await read(), 'still listed');
+  fakePg.refuseDrop = false;
+  assert.equal((await post('/apps/short-lived/delete', { confirm: 'short lived' })).status, 303);
+  assert.equal(await read(), undefined);
+  assert.ok(!fakePg.dbs.has('app_short_lived') && !fakePg.roles.has('app_short_lived'), 'database and login are gone');
+  assert.ok(fakePg.dbs.delete('app_someone_else'), 'other databases are untouched');
+
+  assert.equal(repos.has(repo), true, 'the repo is kept');
+  assert.ok(!calls.github.some((c) => c.method === 'DELETE' && c.url === `/repos/${repo}`));
+  const again = await post('/apps', { name: 'short lived' });
+  assert.equal(again.status, 400);
+  assert.match(await again.text(), /A GitHub repo called short-lived already exists/);
 });
 
 test('nothing is changed while the proxy folder is not connected', async () => {
@@ -1506,12 +1544,13 @@ test('an AI tool can make an app, change its code, watch the build and configure
   assert.equal((await tool(T, 'set_access', { app: 'pump-log', mode: 'all' })).who_can_open, 'all');
   assert.match((await tool(T, 'set_setting', { app: 'pump-log', name: 'DATABASE_URL', value: 'x' })).error, /set by App Factory/);
   assert.match((await tool(T, 'set_setting', { app: 'pump-log', name: 'lower', value: 'x' })).error, /upper-case/);
-  const set = await tool(T, 'set_setting', { app: 'pump-log', name: 'MAPS_KEY', value: 'abc123' });
+  for (const [name, value] of [['MAPS_KEY', 'abc123'], ['PAYMENTS', 'sk_live_x'], ['UPSTREAM', 'https://me:pw@example.com']]) assert.match((await tool(T, 'set_setting', { app: 'pump-log', name, value })).error, /request_secret/);
+  const set = await tool(T, 'set_setting', { app: 'pump-log', name: 'MAPS_REGION', value: 'abc123' });
   assert.equal(set.saved, true);
-  assert.equal(appEnvs.get('app-pump-log').MAPS_KEY, 'abc123');
+  assert.equal(appEnvs.get('app-pump-log').MAPS_REGION, 'abc123');
   assert.ok(await ready(T, 'pump-log'));
   const names = await tool(T, 'list_settings', { app: 'pump-log' });
-  assert.deepEqual(names.settings, ['AF_IDENTITY_SECRET', 'MAPS_KEY']);
+  assert.deepEqual(names.settings, ['AF_IDENTITY_SECRET', 'MAPS_REGION']);
   assert.doesNotMatch(JSON.stringify(names), /abc123|hidden/);
   // A secret asked for from the app's card: the owner types it there, and it never comes back to the AI.
   const ask = await tool(T, 'request_secret', { app: 'pump-log', name: 'STRIPE_KEY', reason: 'Takes card payments. Create a key in Stripe.' });
@@ -1537,7 +1576,9 @@ test('an AI tool can make an app, change its code, watch the build and configure
   assert.ok(afterSecret.settings.includes('STRIPE_KEY'));
   assert.doesNotMatch(JSON.stringify(afterSecret), /sk_live_secret1/);
   // The secrets page: every secret, which ones the code uses, save-all, and remove only the unused.
-  await tool(T, 'set_setting', { app: 'pump-log', name: 'OLD_TOKEN', value: 'old-token-value' });
+  assert.ok(calls.coolify.some((c) => c.method !== 'GET' && JSON.stringify(c).includes('STRIPE_KEY') && JSON.stringify(c).includes('is_shown_once')), 'Coolify is told to hide it');
+  assert.ok(await ready(T, 'pump-log'));
+  await putSecret({ v_OLD_TOKEN: 'old-token-value', v_MAPS_KEY: 'maps1' });
   await tool(T, 'write_files', { app: 'pump-log', message: 'Use the keys', files: [{ path: 'src/pay.js', content: 'const k = process.env.STRIPE_KEY;\nconst m = process.env.MAPS_KEY;\n' }] });
   const pageRes = await fetch(`${factoryUrl}/apps/pump-log/secrets`, { headers: { cookie: me.cookie } });
   const pageHtml = await pageRes.text();

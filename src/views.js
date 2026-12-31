@@ -499,10 +499,10 @@ ${rowHtml || (waitHtml ? '' : '<p class="meta">This app has no secrets yet.</p>'
 <button style="margin-top:12px">Save all secrets</button></form>${removers}` });
 }
 
-// Removing an app: the admin has to type its name, so the wrong one can't go by a slip.
+// Removing an app: its owner (or an admin) has to type its name, so the wrong one can't go by a slip.
 function removeSection(app, { user }) {
   return `<details class="danger-row">${sum('Remove app', '')}
-<p class="meta" style="margin-top:10px;margin-bottom:8px">Takes <b>${esc(app.name)}</b> offline and <b>deletes its code for good</b>. This can't be undone.${app.database ? ' Its database is kept.' : ''} Type its name to confirm: <b>${esc(app.name)}</b></p>
+<p class="meta" style="margin-top:10px;margin-bottom:8px">Takes <b>${esc(app.name)}</b> offline. This can't be undone.${app.database ? ' <b>Its database is deleted for good.</b>' : ''}${app.domain?.host && app.bought ? ` <b>${esc(app.domain.host)} stops working and isn't refunded</b>: to keep it, move it to another app first.` : ''} A copy of its code is kept, so its name can't be used again. Type its name to confirm: <b>${esc(app.name)}</b></p>
 <form method="post" action="/apps/${esc(app.slug)}/delete" class="copy"><input type="hidden" name="csrf" value="${esc(user.csrf)}">
 <input name="confirm" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Type the app's name to confirm" placeholder="${esc(app.name)}" data-name="${esc(app.name)}" oninput="this.form.querySelector('button').disabled=this.value.trim()!==this.dataset.name" style="flex:1;min-width:160px">
 <button class="danger" disabled>Remove</button></form></details>`;
@@ -688,7 +688,7 @@ function appCard(app, { user, cfg, live, perms, review, profile, storageReady, c
     set && (!lim || lim.openPaths) ? openSection(app, { user, canManage }) : '',
     set && canManage && PUBLIC_APPS ? domainSection(app, { user, lim, domainInfo, targets }) : '',
     set && canManage ? androidSection(app, { user, cfg, planLimits, androidInfo }) : '',
-    user.isAdmin ? removeSection(app, { user }) : '',
+    user.isAdmin || app.createdBy === user.email ? removeSection(app, { user }) : '',
   ].join('');
   return `<details class="card app" id="app-${esc(app.slug)}" data-search="${esc(search)}"${busy || domainInfo?.search?.slug === app.slug ? ' open' : ''}>
 <summary><div class="t"><h3>${esc(app.name)}</h3><span class="meta">${esc(app.url.replace('https://', ''))}${app.createdBy === user.email ? '' : ` · ${esc(app.createdBy)}`}</span></div>${accessModeOf(app) === 'all' ? '' : accessModeOf(app) === 'public' ? (PUBLIC_APPS ? '<span class="pill">Public</span>' : '') : '<span class="pill warn">Limited</span>'}<span data-health="${esc(app.slug)}">${app.status === 'ready' && health?.label ? healthPill(health) : statusPill(app, live)}</span></summary>

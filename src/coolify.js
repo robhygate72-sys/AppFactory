@@ -99,13 +99,25 @@ export function createCoolify(cfg) {
         return api('PATCH', `/applications/${uuid}`, { domains: null });
       }
     },
-    // Set one environment variable on an app (change it if it exists, else add it).
-    async setEnv(uuid, key, value) {
+    // Set one environment variable on an app (change it if it exists, else add it). A secret is
+    // also marked "shown once", so Coolify hides the value after it is saved; an older Coolify
+    // that doesn't know that flag gets the plain call.
+    async setEnv(uuid, key, value, { secret = false } = {}) {
+      const send = async (extra) => {
+        const body = { key, value, is_preview: false, ...extra };
+        try {
+          return await api('PATCH', `/applications/${uuid}/envs`, body);
+        } catch (e) {
+          if (e.status !== 404) throw e;
+          return api('POST', `/applications/${uuid}/envs`, body);
+        }
+      };
+      if (!secret) return send({});
       try {
-        return await api('PATCH', `/applications/${uuid}/envs`, { key, value, is_preview: false });
+        return await send({ is_shown_once: true });
       } catch (e) {
-        if (e.status !== 404) throw e;
-        return api('POST', `/applications/${uuid}/envs`, { key, value, is_preview: false });
+        if (e.status !== 422 && e.status !== 400) throw e;
+        return send({});
       }
     },
     // Names only: values are secrets and never leave Coolify through App Factory.

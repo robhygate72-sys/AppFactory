@@ -49,8 +49,37 @@ export function createDatabases({ cfg, coolify, connect = pgConnect, newPassword
     return u.toString();
   }
 
+  // Renames a left-over database and its login, so a new app of that name starts empty and
+  // can't reach the old data. Nothing is deleted: the Admin page still lists it.
+  async function setAside(db, name) {
+    const suffix = `_old_${Date.now().toString(36)}`;
+    const aside = ident(`${name.slice(0, 63 - suffix.length)}${suffix}`);
+    const id = ident(name);
+    if ((await db.query('SELECT 1 FROM pg_database WHERE datname = $1', [name])).rowCount) {
+      await db.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()', [name]);
+      await db.query(`ALTER DATABASE ${id} RENAME TO ${aside}`);
+    }
+    if ((await db.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [name])).rowCount) {
+      await db.query(`ALTER ROLE ${id} RENAME TO ${aside}`);
+      await db.query(`ALTER ROLE ${aside} NOLOGIN`);
+    }
+  }
+
   return {
     configured,
+
+    // The app is being removed: delete its database and login for good. Anything still
+    // connected is cut off. Safe to run again. Needs Postgres 13 or later.
+    async remove(app) {
+      const name = app.database?.name;
+      if (!name) return;
+      if (!name.startsWith('app_')) throw new Error(`Not an app's database: ${name}`);
+      const id = ident(name);
+      await withAdmin(async (db) => {
+        await db.query(`DROP DATABASE IF EXISTS ${id} WITH (FORCE)`);
+        await db.query(`DROP ROLE IF EXISTS ${id}`);
+      });
+    },
 
     // Create (or repair) the app's database and login, and give the app its address.
     // Safe to run again: the data is kept, the password is replaced.
@@ -60,6 +89,9 @@ export function createDatabases({ cfg, coolify, connect = pgConnect, newPassword
       const password = newPassword();
       if (!/^[a-f0-9]{32,}$/.test(password)) throw new Error('Bad generated password');
       await withAdmin(async (db) => {
+        // This app has never had storage, yet the name is in use: it was left by an app of the
+        // same name that was removed. Its data isn't this app's, so it is put aside, login too.
+        if (!app.database) await setAside(db, name);
         const role = await db.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [name]);
         await db.query(`${role.rowCount ? 'ALTER' : 'CREATE'} ROLE ${id} LOGIN PASSWORD '${password}' NOSUPERUSER NOCREATEDB NOCREATEROLE CONNECTION LIMIT 20`);
         const exists = await db.query('SELECT 1 FROM pg_database WHERE datname = $1', [name]);

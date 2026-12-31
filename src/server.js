@@ -401,7 +401,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
         if (ENV_RESERVED(key)) return { error: `${key} is set by App Factory and can't be changed here.` };
         if (typeof value !== 'string' || !value || value.length > 8000 || /[\x00\r\n]/.test(value)) return { error: `The value for ${key} must be one line of text, up to 8,000 characters.` };
       }
-      for (const [key, value] of list) await coolify.setEnv(app.coolifyUuid, key, value);
+      for (const [key, value] of list) await coolify.setEnv(app.coolifyUuid, key, value, { secret: true });
       const keys = list.map(([k]) => k);
       if ((app.secretRequests || []).some((r) => keys.includes(r.name))) {
         app.secretRequests = app.secretRequests.filter((r) => !keys.includes(r.name));
@@ -1421,7 +1421,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     const m = p.match(/^\/apps\/([a-z0-9-]+)\/(retry|redeploy|delete)$/);
     if (m && req.method === 'POST') {
       const [, slug, action] = m;
-      const app = await ownedApp(res, user, slug, action === 'delete' ? 'admin' : 'edit');
+      const app = await ownedApp(res, user, slug, action === 'delete' ? 'manage' : 'edit');
       if (!app) return;
       try {
         if (action === 'retry' || (action === 'redeploy' && app.coolifyUuid)) {
@@ -1435,9 +1435,13 @@ export function createApp(cfg = loadConfig(), deps = {}) {
           provisioner.run(app, { rebuild: true }); // rebuilds, then re-checks before marking it live
         }
         if (action === 'delete') {
-          // The admin must have typed the app's name, so the wrong app can't be removed by a slip.
+          // The person must have typed the app's name, so the wrong app can't be removed by a slip.
           if (String(form.confirm || '').trim() !== app.name) {
             return renderHome(res, user, { error: `${app.name} was not removed. To remove it, type its name exactly: ${app.name}`, status: 400 });
+          }
+          // A build in progress would put the app back on the list when it finishes.
+          if (provisioner.isRunning(app.slug)) {
+            return renderHome(res, user, { error: `${app.name} is being built or checked, so it was not removed. Try again when that has finished.`, status: 409 });
           }
           if (app.coolifyUuid) {
             try {
@@ -1449,10 +1453,11 @@ export function createApp(cfg = loadConfig(), deps = {}) {
           await gate.removeRoute(slug);
           await domains.release(app);
           await android.remove(slug).catch(() => {});
-          // The repo is deleted for good. If GitHub refuses, the app stays listed with the error,
-          // and removing it again picks up from here.
-          if (app.repo) await github.deleteRepo(cfg.githubOwner, app.repo);
+          // Its database is deleted for good. If that fails, the app stays listed with the error,
+          // and removing it again picks up from here. Its GitHub repo is always kept.
+          await databases.remove(app);
           await registry.remove(slug);
+          (deps.log || console).info?.(`[remove] ${user.email} removed ${slug}`);
         }
       } catch (e) {
         return sendError(res, user, 'That didn\'t work', e.message, 502);
