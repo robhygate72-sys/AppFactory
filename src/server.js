@@ -30,6 +30,7 @@ import { createGuidance } from './guidance.js';
 import { createAppFetch } from './appfetch.js';
 import { createMailer } from './mailer.js';
 import { createDomains } from './domains.js';
+import { createAlerts } from './alerts.js';
 import { createAndroid, MAX_APK_BYTES } from './android.js';
 import { VERSION } from './version.js';
 import { createHealth, forPerson, limitToMb } from './health.js';
@@ -162,6 +163,8 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   const databases = deps.databases || createDatabases({ cfg, coolify, ...(deps.databaseConnect ? { connect: deps.databaseConnect } : {}) });
   service = createService({ cfg, registry, billing, limits, coolify, databases, github, provisioner, gate, queue, mailer, review, log: deps.log || console });
   const oauth = deps.oauth || createOAuth({ cfg });
+  // Warns the operator before the server is full.
+  const alerts = createAlerts({ cfg, limits, mailer, log: deps.log || console, ...(deps.alertFetch ? { fetchImpl: deps.alertFetch } : {}) });
   // Own domain names, bought through Cloudflare and paid for yearly on top of the plan.
   const domains = deps.domains || createDomains({ cfg, registry, billing, gate, limits, log: deps.log || console, ...(deps.cloudflareFetch ? { fetchImpl: deps.cloudflareFetch } : {}), ...deps.domainOptions });
   billing.onDomain?.((sub) => domains.onSubscription(sub));
@@ -398,7 +401,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
         if (ENV_RESERVED(key)) return { error: `${key} is set by App Factory and can't be changed here.` };
         if (typeof value !== 'string' || !value || value.length > 8000 || /[\x00\r\n]/.test(value)) return { error: `The value for ${key} must be one line of text, up to 8,000 characters.` };
       }
-      for (const [key, value] of list) await coolify.setEnv(app.coolifyUuid, key, value);
+      for (const [key, value] of list) await coolify.setEnv(app.coolifyUuid, key, value, { secret: true });
       const keys = list.map(([k]) => k);
       if ((app.secretRequests || []).some((r) => keys.includes(r.name))) {
         app.secretRequests = app.secretRequests.filter((r) => !keys.includes(r.name));
@@ -1418,7 +1421,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     const m = p.match(/^\/apps\/([a-z0-9-]+)\/(retry|redeploy|delete)$/);
     if (m && req.method === 'POST') {
       const [, slug, action] = m;
-      const app = await ownedApp(res, user, slug, action === 'delete' ? 'admin' : 'edit');
+      const app = await ownedApp(res, user, slug, action === 'delete' ? 'manage' : 'edit');
       if (!app) return;
       try {
         if (action === 'retry' || (action === 'redeploy' && app.coolifyUuid)) {
@@ -1432,9 +1435,13 @@ export function createApp(cfg = loadConfig(), deps = {}) {
           provisioner.run(app, { rebuild: true }); // rebuilds, then re-checks before marking it live
         }
         if (action === 'delete') {
-          // The admin must have typed the app's name, so the wrong app can't be removed by a slip.
+          // The person must have typed the app's name, so the wrong app can't be removed by a slip.
           if (String(form.confirm || '').trim() !== app.name) {
             return renderHome(res, user, { error: `${app.name} was not removed. To remove it, type its name exactly: ${app.name}`, status: 400 });
+          }
+          // A build in progress would put the app back on the list when it finishes.
+          if (provisioner.isRunning(app.slug)) {
+            return renderHome(res, user, { error: `${app.name} is being built or checked, so it was not removed. Try again when that has finished.`, status: 409 });
           }
           if (app.coolifyUuid) {
             try {
@@ -1446,10 +1453,11 @@ export function createApp(cfg = loadConfig(), deps = {}) {
           await gate.removeRoute(slug);
           await domains.release(app);
           await android.remove(slug).catch(() => {});
-          // The repo is deleted for good. If GitHub refuses, the app stays listed with the error,
-          // and removing it again picks up from here.
-          if (app.repo) await github.deleteRepo(cfg.githubOwner, app.repo);
+          // Its database is deleted for good. If that fails, the app stays listed with the error,
+          // and removing it again picks up from here. Its GitHub repo is always kept.
+          await databases.remove(app);
           await registry.remove(slug);
+          (deps.log || console).info?.(`[remove] ${user.email} removed ${slug}`);
         }
       } catch (e) {
         return sendError(res, user, 'That didn\'t work', e.message, 502);
@@ -1487,7 +1495,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     if (p === '/admin/limits' || p.startsWith('/admin/limits/')) {
       if (!user.isAdmin) return sendError(res, user, 'Not allowed', 'Admins only.', 403);
       await limits.ready;
-      const show = async (extra = {}, status = 200) => send(res, status, limitsPage({ user, cfg, fields: FIELDS, plans: limits.planIds().map((id) => limits.ofPlan(id)), overrides: limits.overrides(), report: await service.report(), ...extra }));
+      const show = async (extra = {}, status = 200) => send(res, status, limitsPage({ user, cfg, fields: FIELDS, plans: limits.planIds().map((id) => limits.ofPlan(id)), overrides: limits.overrides(), report: await service.report(), alerting: alerts.channels(), ...extra }));
       if (req.method === 'GET' && p === '/admin/limits') return show({ notice: url.searchParams.get('saved') ? 'Saved. Running apps pick up new memory and CPU limits within a few minutes.' : url.searchParams.get('checked') ? 'The checks have run.' : null });
       if (req.method === 'POST' && p === '/admin/limits/save') {
         const r = await limits.save(form.plan, form);
@@ -1495,6 +1503,13 @@ export function createApp(cfg = loadConfig(), deps = {}) {
         (deps.log || console).info?.(`[limits] ${user.email} changed the ${r.plan} plan's limits`);
         service.check().catch(() => {});
         return redirect(res, '/admin/limits?saved=1');
+      }
+      if (req.method === 'POST' && p === '/admin/limits/test-alert') {
+        const out = await alerts.test();
+        return show({
+          notice: out.sent.length ? `Test sent: ${out.sent.join(', ')}.` : null,
+          error: out.failed.length ? `Not sent. ${out.failed.join('; ')}` : out.sent.length ? null : 'No alert channel is set up.',
+        });
       }
       if (req.method === 'POST' && p === '/admin/limits/check') {
         await service.check();
@@ -1541,6 +1556,11 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     setTimeout(() => service.check().catch(() => {}), 60 * 1000).unref();
     setInterval(() => service.check().catch(() => {}), cfg.serviceCheckMinutes * 60 * 1000).unref();
     // Domain names still being registered (a restart, or a slow registry): keep at them.
+    if (billing.enabled()) {
+      const warn = () => alerts.check().catch((e) => (deps.log || console).error?.(`[alerts] ${e.message}`));
+      setTimeout(warn, 60 * 1000).unref();
+      setInterval(warn, cfg.serviceCheckMinutes * 60 * 1000).unref();
+    }
     domains.sweep().catch((e) => (deps.log || console).error?.(`[domains] ${e.message}`));
     setInterval(() => domains.sweep().catch(() => {}), 2 * 60 * 1000).unref();
     // The Android build server: started when a build waits, deleted when none does.
@@ -1556,6 +1576,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   server.connector = connector;
   server.android = android;
   server.health = health;
+  server.alerts = alerts;
   server.domains = domains;
   return server;
 }

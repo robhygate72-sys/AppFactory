@@ -23,6 +23,12 @@ const CALLS_PER_MINUTE = 120;
 
 export const ENV_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
 export const ENV_RESERVED = (k) => ['DATABASE_URL', 'PORT', 'HOST', 'HOSTNAME', 'AF_IDENTITY_SECRET'].includes(k) || /^(COOLIFY_|SOURCE_|NIXPACKS_)/.test(k);
+// Names that mean "this is a secret": API_KEY, SESSION_SECRET, GITHUB_TOKEN, DB_PASSWORD...
+const SECRET_NAME = /(^|_)(API_?KEY|KEY|SECRET|TOKEN|PASSWORD|PASSWD|PASS|PWD|CREDENTIALS?|PRIVATE|SALT|DSN)S?(_|$)|APIKEY/;
+// Values that look like keys, tokens or passwords in an address, whatever the name.
+const SECRET_VALUE = /^(sk-|sk_|rk_live|pk_live|whsec_|ghp_|gho_|ghs_|github_pat_|xox[abprs]-|AKIA[0-9A-Z]{12}|AIza[0-9A-Za-z_-]{20}|ya29\.|glpat-)|^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.|:\/\/[^\s:/@]+:[^\s@/]+@/;
+export const looksSecretName = (name) => SECRET_NAME.test(String(name || ''));
+export const looksSecretValue = (value) => SECRET_VALUE.test(String(value || '').trim());
 
 class ToolError extends Error {}
 const fail = (message) => { throw new ToolError(message); };
@@ -173,8 +179,8 @@ const TOOLS = [
     inputSchema: obj({ app: APP, name: str('Upper-case letters, digits and underscores, e.g. "ANTHROPIC_API_KEY".'), reason: str('One sentence the person will read: what it is for and where to get it.') }, ['app', 'name', 'reason']),
   },
   {
-    name: 'set_setting', title: 'Change a setting', description: 'Set one of the app\'s settings (an environment variable), then restart the app so it takes effect. For an API key or password, ask the person for it; never invent one, and never write it into a file.',
-    inputSchema: obj({ app: APP, name: str('Upper-case letters, digits and underscores, e.g. "MAPS_API_KEY".'), value: str('The value.') }, ['app', 'name', 'value']),
+    name: 'set_setting', title: 'Change a setting', description: 'Set one of the app\'s ordinary settings (a switch, a web address, a model name), then restart the app so it takes effect. Never use it for an API key, token, password or anything secret: it refuses those. Use request_secret for them.',
+    inputSchema: obj({ app: APP, name: str('Upper-case letters, digits and underscores, e.g. "MAPS_REGION".'), value: str('The value.') }, ['app', 'name', 'value']),
   },
 ];
 
@@ -195,6 +201,8 @@ When review is on, each person's changes wait on their own branch. If you act fo
 4. After approve_change, call get_app until "publishing" is gone. If the new version failed its checks the previous one is put back and "error" says why.
 
 Android: build_android_app makes an APK that opens the app full screen (plans that include it); get_android_app gives its state and the download link.\n\nPlans: whoami and get_app show what the owner's plan allows (apps, memory, database, builds a day). When a limit stops you, say so plainly and tell the person what would lift it; don't work around it. Builds run one at a time, so a state of "queued" only means waiting.
+
+Secrets: an API key, token or password is never typed into a chat and never written into a file. When the app needs one, call request_secret, tell the person to open the app's card and type it into the password box, and wait. set_setting is only for ordinary settings and refuses secrets.
 
 The connector acts as the signed-in person. Opening paths that skip sign-in, buying a domain name and removing an app are done by a person on the App Factory website. Everything else on an app's card can be done here: create_app takes who can open it, editors, review, shared storage and an own web address in one call.`;
 
@@ -1015,6 +1023,8 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
       const key = String(name || '');
       if (!ENV_NAME.test(key)) fail('A setting\'s name is upper-case letters, digits and underscores, starting with a letter.');
       if (ENV_RESERVED(key)) fail(`${key} is set by App Factory and can't be changed here.`);
+      // Secrets never pass through a chat: the owner types them into App Factory's own page.
+      if (looksSecretName(key) || looksSecretValue(value)) fail(`${key} looks like a secret, so it can't be set from a chat. Call request_secret for ${key}, then tell the person to open the app's card in App Factory and type the value into its password box.`);
       if (typeof value !== 'string' || value.length > 8000 || /[\x00\r\n]/.test(value)) fail('The value must be one line of text, up to 8,000 characters.');
       await coolify.setEnv(app.coolifyUuid, key, value);
       log.info?.(`[connector] ${user.email} set ${key} on ${app.slug}`);

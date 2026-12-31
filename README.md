@@ -87,7 +87,7 @@ App Factory is also an MCP server, at `<PUBLIC_URL>/mcp`. A person adds that add
 | `list_changes`, `get_change` | With review on: every change waiting to go live, who made it, the files and lines it touches, and which changes touch the same files |
 | `update_change`, `combine_changes` | Merges the live version into a change, or one change into another. A clash comes back with both versions of each file; the AI sends the final version and the merge goes through |
 | `approve_change`, `reject_change` | Publishes a change (rolled back if it fails its checks), or takes it off the list with its commits kept |
-| `list_settings`, `set_setting` | Environment variables (names only are ever shown) |
+| `list_settings`, `set_setting` | Environment variables (names only are ever shown). `set_setting` refuses keys, tokens and passwords: `request_secret` asks the owner to type those into the app's card |
 
 How it is kept safe:
 
@@ -145,7 +145,7 @@ An app's own disk is wiped on every deploy, and what people change in a page sta
 
 - App Factory creates the database and a login that can reach only that database, on one shared Postgres server, and puts the address in the app's `DATABASE_URL` setting. The app restarts to pick it up.
 - The password exists only in that setting. **Repair connection** on the card makes a new one; the data is kept.
-- Removing an app keeps its database. The Admin page lists every database, its size and the app that uses it.
+- Removing an app deletes its database for good. One left by an app removed before version 0.36.0 is put aside (renamed, `_old_`) if a new app takes the name, so the new app starts empty. The Admin page lists every database, its size and the app that uses it.
 - Backups are run by Coolify, for the whole server, to storage off the server (below). The Admin page shows the last one.
 
 ### Setting it up (once)
@@ -208,7 +208,7 @@ This works on GitHub's free plan: GitHub can't stop editors pushing to `main` on
 | Create apps (up to `MAX_APPS_PER_USER`) | ✓ | | ✓ (no limit) |
 | See all apps | ✓ | | ✓ |
 | Retry a failed setup, redeploy | | ✓ | ✓ |
-| Remove an app from Coolify, after typing its name to confirm (the GitHub repo is deleted for good; the database is kept) | | | ✓ |
+| Remove an app, after typing its name to confirm (its database is deleted for good; its GitHub repo is kept, so a new app can't use the same name until the repo is renamed or deleted in GitHub) | | ✓ | ✓ |
 | Setup check at `/admin` | | | ✓ |
 | Choose who can open the app (all eWATER, selected people, only the owner) | | ✓ | ✓ |
 | Turn on shared storage (a database for the app) | | ✓ | ✓ |
@@ -349,6 +349,8 @@ When the week ends the person stays signed in and their one app **stays online**
 Building is the heaviest thing the server does, so `MAX_CONCURRENT_BUILDS` (default 1) builds run at once and the rest show **Queued** until their turn, Pro before Starter. A build is also held back, for at most 10 minutes, while the server has less than `BUILD_MIN_FREE_MB` of memory free or less than `DISK_MIN_FREE_GB` of disk. The queue covers builds App Factory starts. Pushes made straight to GitHub are built by Coolify itself: set **Servers → your server → Concurrent builds** to 1 in Coolify so those queue too.
 
 ### Capacity
+
+**Nearly full warnings.** The operator is emailed (`ALERT_EMAILS`, else `ADMIN_EMAILS`) and, with `CALLMEBOT_PHONE` and `CALLMEBOT_APIKEY` set, sent a WhatsApp when promised memory reaches `CAPACITY_ALERT_PERCENT` (80) or disk or free memory runs low, again when the server is full, and every 3 days while it stays that way. **Send a test alert** is on `/admin/limits`.
 
 Memory is promised to apps by their limits. The server can promise `(its memory - CAPACITY_RESERVE_MB) x CAPACITY_OVERCOMMIT`: by default 1536 MB is kept back for Coolify, the proxy, the database server and one build, and the rest is promised 1.5 times over, because apps rarely use their whole limit at once. On a 4 GB server that is about 3.5 GB: 13 Starter apps, or 6 Pro apps. When it is full, or the disk is low, creating an app is refused and **choosing a plan is refused before Stripe is opened**, so nobody pays for an app there is no room to run. /admin/limits shows how full the server is. To add room, move to a bigger server (and raise nothing else), or raise `CAPACITY_OVERCOMMIT` if the apps turn out to use little.
 
