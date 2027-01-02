@@ -12,7 +12,7 @@ import { createGitHub } from './github.js';
 import { createCoolify } from './coolify.js';
 import { createRegistry } from './registry.js';
 import { createProvisioner, toSlug, validateSlug, isActive } from './provision.js';
-import { messagesPage, secretsPage, helpPage, loginPage, homePage, adminPage, usersPage, errorPage, nativeLoginPage, connectPage, guidancePage, setBrand, plansPage, planName, planPrice, landingPage, limitsPage, legalPage, acceptPage, healthParts } from './views.js';
+import { messagesPage, secretsPage, helpPage, loginPage, homePage, adminPage, showPayments, usersPage, errorPage, nativeLoginPage, connectPage, guidancePage, setBrand, plansPage, planName, planPrice, landingPage, limitsPage, legalPage, acceptPage, healthParts } from './views.js';
 import { createLimits, FIELDS } from './limits.js';
 import { createTickets, KINDS as REQUEST_KINDS, STATUSES as REQUEST_STATUSES } from './tickets.js';
 import { createBuildQueue } from './queue.js';
@@ -194,6 +194,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   const payments = createPayments({
     cfg, registry, limits, coolify, log: deps.log || console,
     ops: { wake: (a) => ops.wake(a), redeploy: (a) => ops.redeploy(a) },
+    onChange: ({ forEveryone }) => showPayments(forEveryone),
     ...(deps.paymentsFetch ? { fetchImpl: deps.paymentsFetch } : {}), ...(deps.paymentsAppFetch ? { appFetch: deps.paymentsAppFetch } : {}),
   });
   const isReadOnly = (email) => !cfg.adminEmails.includes(String(email || '').toLowerCase()) && !!limits.forEmail(email).readOnly;
@@ -1653,7 +1654,17 @@ export function createApp(cfg = loadConfig(), deps = {}) {
 
     if (p === '/admin' && req.method === 'GET') {
       if (!user.isAdmin) return sendError(res, user, 'Not allowed', 'Admins only.', 403);
-      return send(res, 200, adminPage({ user, cfg, missing: missingSettings(cfg), checks: await adminChecks() }));
+      return send(res, 200, adminPage({ user, cfg, missing: missingSettings(cfg), checks: await adminChecks(), payments: payments.adminStatus(), notice: url.searchParams.get('payments') ? 'Payments in apps: saved.' : null }));
+    }
+    // Payments in apps: off, admins' own apps, or everyone on a plan with them.
+    if (p === '/admin/payments' && req.method === 'POST') {
+      if (!user.isAdmin) return sendError(res, user, 'Not allowed', 'Admins only.', 403);
+      try {
+        await payments.setAudience(String(form.audience || ''), user.email);
+      } catch (e) {
+        return send(res, e.status || 502, adminPage({ user, cfg, missing: missingSettings(cfg), checks: await adminChecks(), payments: payments.adminStatus(), error: e.message }));
+      }
+      return redirect(res, '/admin?payments=saved#payments');
     }
 
     return sendError(res, user, 'Not found', 'There is nothing here.', 404);

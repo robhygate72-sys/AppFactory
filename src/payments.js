@@ -1,7 +1,8 @@
 // Payments for the apps people build: their customers pay them, not App Factory.
-// Off unless PAYMENTS_STRIPE_KEY is set. It is a key of its own, so this can run in Stripe's
-// test mode while plans (src/billing.js) are charged for real. With a test key only the apps
-// of App Factory's admins can use it.
+// An admin switches it on at /admin: off, admins' own apps only, or everyone on a plan with it.
+// It uses the same Stripe key as plans (src/billing.js), and sets up its own webhook in Stripe
+// the first time. PAYMENTS_STRIPE_KEY gives it a key of its own instead, such as a test one while
+// plans are charged for real; with a test key only admins' apps can ever use it.
 //
 // How it works (Stripe Connect):
 //  1. An app's owner taps "Take payments" on the app's card. They get a Stripe account of
@@ -16,9 +17,13 @@
 //     payment (GET /api/payments/checkout/<id>), so a made-up nudge achieves nothing.
 //  4. Stripe pays the owner's bank on the last day of each month.
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { verifyStripeSignature } from './billing.js';
 
 const API_VERSION = '2026-12-16.endive';
+export const AUDIENCES = ['off', 'admins', 'all'];
+const EVENTS = ['checkout.session.completed', 'checkout.session.async_payment_succeeded', 'charge.refunded'];
 const RETRY_FOR_MS = 24 * 3600000; // after this an app that can't be told is given up on
 const CALLS_PER_MINUTE = 120;
 const MAX_TOTAL = 1000000; // in the currency's smallest unit: 10,000.00
@@ -42,10 +47,45 @@ function returnUrl(base, p, what) {
   return u.href;
 }
 
-export function createPayments({ cfg, registry, limits, coolify, ops, fetchImpl = fetch, appFetch = fetch, log = console, now = () => Date.now() }) {
-  const key = cfg.paymentsStripeKey;
+export function createPayments({ cfg, registry, limits, coolify, ops, fetchImpl = fetch, appFetch = fetch, onChange = () => {}, log = console, now = () => Date.now() }) {
+  const key = cfg.paymentsStripeKey || cfg.stripeSecretKey || '';
   const mode = /^(sk|rk)_test_/.test(key) ? 'test' : 'live';
-  const enabled = () => !!key;
+
+  // ---- the switch ----
+  // Kept per mode, so a test webhook's secret is never used for live events:
+  // { live: { audience, webhookId, webhookSecret, by, at } }
+  const file = path.join(cfg.dataDir || '.', 'payments.json');
+  let saved = {};
+  const audience = () => {
+    if (!key) return 'off';
+    const a = saved[mode]?.audience || (cfg.paymentsStripeKey ? 'all' : 'off');
+    return mode === 'test' && a === 'all' ? 'admins' : a;
+  };
+  const enabled = () => audience() !== 'off';
+  const secret = () => cfg.paymentsWebhookSecret || saved[mode]?.webhookSecret || '';
+  const tell = () => onChange({ forEveryone: audience() === 'all' });
+  const ready = (async () => {
+    try { saved = JSON.parse(await fs.readFile(file, 'utf8')) || {}; } catch (e) { if (e.code !== 'ENOENT') log.error?.(`[payments] payments.json: ${e.message}`); }
+    tell();
+  })();
+  async function save(patch) {
+    saved = { ...saved, [mode]: { ...(saved[mode] || {}), ...patch } };
+    await fs.mkdir(cfg.dataDir, { recursive: true });
+    await fs.writeFile(`${file}.tmp`, JSON.stringify(saved, null, 2), { mode: 0o600 });
+    await fs.rename(`${file}.tmp`, file);
+    tell();
+  }
+  // Makes the address Stripe sends linked accounts' events to. Only Stripe's answer to this
+  // call holds its secret, so one left from an earlier try is replaced.
+  async function makeWebhook() {
+    const url = `${cfg.publicUrl}/stripe/connect-webhook`;
+    const old = ((await stripe('GET', '/v1/webhook_endpoints?limit=100')).data || []).filter((w) => w.url === url);
+    const form = { url, connect: 'true', api_version: API_VERSION, description: 'App Factory: payments in apps' };
+    EVENTS.forEach((e, i) => { form[`enabled_events[${i}]`] = e; });
+    const made = await stripe('POST', '/v1/webhook_endpoints', { form });
+    await save({ webhookId: made.id, webhookSecret: made.secret });
+    for (const w of old) await stripe('DELETE', `/v1/webhook_endpoints/${encodeURIComponent(w.id)}`).catch((e) => log.error?.(`[payments] old webhook ${w.id}: ${e.message}`));
+  }
 
   async function stripe(method, path, { form, json, account, idempotencyKey } = {}) {
     const res = await fetchImpl(`https://api.stripe.com${path}`, {
@@ -69,8 +109,8 @@ export function createPayments({ cfg, registry, limits, coolify, ops, fetchImpl 
   const isAdmin = (email) => (cfg.adminEmails || []).includes(norm(email));
   // null when this app may take payments, or the reason it can't.
   function refusal(app) {
-    if (!enabled()) return 'This App Factory doesn\'t have built-in payments';
-    if (mode === 'test' && !isAdmin(app.createdBy)) return 'Built-in payments are still being tested';
+    if (!enabled()) return 'Built-in payments are switched off';
+    if (audience() === 'admins' && !isAdmin(app.createdBy)) return 'Built-in payments are still being tested';
     const l = limits.forApp(app);
     if (l.kind === 'none' || !l.appPayments) return 'Built-in payments are part of Pro';
     return null;
@@ -217,11 +257,33 @@ export function createPayments({ cfg, registry, limits, coolify, ops, fetchImpl 
   }
 
   const api = {
-    enabled, mode, refusal, isOn, accountOf, refreshAccount,
+    ready, enabled, mode, audience,
+    // For /admin.
+    adminStatus: () => ({ configured: !!key, mode, ownKey: !!cfg.paymentsStripeKey, audience: audience(), webhook: !!secret(), by: saved[mode]?.by || null, at: saved[mode]?.at || null, feePercent: cfg.paymentsFeePercent }),
+    // Switches it off, on for admins' own apps, or on for everyone whose plan has it. Turning it
+    // on first asks Stripe whether Connect is ready, and sets up the webhook.
+    async setAudience(to, by) {
+      await ready;
+      if (!AUDIENCES.includes(to)) fail(400, 'Choose off, your own apps, or everyone on Pro.');
+      if (!key) fail(400, 'App Factory has no Stripe key.');
+      if (to === 'all' && mode === 'test') fail(400, 'With a Stripe test key only admins\' apps can take payments.');
+      if (to !== 'off') {
+        try {
+          await stripe('GET', '/v2/core/accounts?limit=1');
+        } catch (e) {
+          fail(502, `Stripe won't let App Factory link accounts yet. Turn on Connect at dashboard.stripe.com/connect, then try again. (${e.message})`);
+        }
+        if (!secret()) await makeWebhook();
+      }
+      await save({ audience: to, by, at: new Date(now()).toISOString() });
+      log.info?.(`[payments] ${by} set built-in payments to ${to} (${mode})`);
+    },
+    refusal, isOn, accountOf, refreshAccount,
 
     // For the app's card: everything it shows, or null to leave the row out.
     async status(app) {
-      if (!enabled() || (mode === 'test' && !isAdmin(app.createdBy))) return null;
+      await ready;
+      if (!enabled() || (audience() === 'admins' && !isAdmin(app.createdBy))) return null;
       const a = await accountOf(app.createdBy);
       return { mode, on: isOn(app), refusal: refusal(app), linked: !!a?.id, ready: !!a?.ready, payouts: a?.payouts || null, feePercent: cfg.paymentsFeePercent };
     },
@@ -281,7 +343,8 @@ export function createPayments({ cfg, registry, limits, coolify, ops, fetchImpl 
     // POST /api/payments/checkout and GET /api/payments/checkout/<id>, called by the app.
     async handle(method, path, authorization, readJson) {
       try {
-        if (!enabled()) fail(404, 'Not found');
+        await ready;
+        if (!key) fail(404, 'Not found');
         const { app, account } = await callingApp(authorization);
         if (method === 'POST' && path === '/checkout') return { status: 200, body: await checkout(app, account, await readJson()) };
         const id = /^\/checkout\/(cs_[A-Za-z0-9_]{1,200})$/.exec(path)?.[1];
@@ -304,8 +367,10 @@ export function createPayments({ cfg, registry, limits, coolify, ops, fetchImpl 
     // POST /stripe/connect-webhook: events from the linked accounts. Returns the HTTP status;
     // anything but 200 makes Stripe send it again later.
     async webhook(rawBody, signature) {
-      if (!enabled()) return 404;
-      if (!verifyStripeSignature(cfg.paymentsWebhookSecret, rawBody, signature, now())) return 400;
+      await ready;
+      // Still listening when switched off, so refunds of earlier sales get through.
+      if (!key || !secret()) return 404;
+      if (!verifyStripeSignature(secret(), rawBody, signature, now())) return 400;
       let event;
       try { event = JSON.parse(rawBody); } catch { return 400; }
       const obj = event?.data?.object || {};

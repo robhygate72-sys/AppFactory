@@ -1,6 +1,7 @@
 // Payments in the apps people build: linked Stripe accounts, payment pages, and telling the app.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import os from 'node:os';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -21,7 +22,7 @@ async function setup(t, { key = 'sk_live_pay', env = {} } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'af-pay-'));
   const cfg = loadConfig({
     PUBLIC_URL: 'https://factory.appfactory.build', SESSION_SECRET: 'z'.repeat(40), APPS_DOMAIN: 'apps.appfactory.build', ORG_NAME: 'AppFactory.build', PUBLIC_APPS: 'true', MARKETING_HOST: 'appfactory.build', ADMIN_EMAILS: 'rob@gmail.com', REQUIRE_TERMS: 'false',
-    DATA_DIR: dir, STRIPE_SECRET_KEY: 'sk_live_plans', PLANS: 'starter=price_s:2,pro=price_p:5', PAYMENTS_STRIPE_KEY: key, PAYMENTS_WEBHOOK_SECRET: WH, ...env,
+    DATA_DIR: dir, STRIPE_SECRET_KEY: 'sk_live_plans', PLANS: 'starter=price_s:2,pro=price_p:5', PAYMENTS_STRIPE_KEY: key, ...(key ? { PAYMENTS_WEBHOOK_SECRET: WH } : {}), ...env,
   });
   const app = (slug, owner, more = {}) => ({ slug, name: slug, description: '', repo: slug, repoUrl: `https://github.com/o/${slug}`, url: `https://${slug}.apps.appfactory.build`, createdBy: owner, createdAt: '2026-12-01T00:00:00Z', coolifyUuid: `u-${slug}`, status: 'ready', access: { mode: 'public', emails: [] }, steps: { repo: true, gated: true, identity: true }, ...more });
   await fs.writeFile(path.join(dir, 'apps.json'), JSON.stringify({
@@ -34,14 +35,17 @@ async function setup(t, { key = 'sk_live_pay', env = {} } = {}) {
     const u = new URL(url);
     const body = opts.body ? (opts.headers['content-type'] === 'application/json' ? JSON.parse(opts.body) : Object.fromEntries(new URLSearchParams(opts.body))) : null;
     st.calls.push({ method: opts.method, path: u.pathname, body, headers: opts.headers });
-    assert.equal(opts.headers.authorization, `Bearer ${key}`);
+    assert.equal(opts.headers.authorization, `Bearer ${key || 'sk_live_plans'}`);
+    if (u.pathname === '/v2/core/accounts' && opts.method === 'GET') return st.connect === false ? reply(400, { error: { message: 'Connect is not on' } }) : reply(200, { data: [] });
+    if (u.pathname === '/v1/webhook_endpoints') return opts.method === 'GET' ? reply(200, { data: st.hooks || [] }) : reply(200, { id: 'we_new', secret: 'whsec_made' });
+    if (u.pathname.startsWith('/v1/webhook_endpoints/')) return reply(200, {});
     if (u.pathname === '/v2/core/accounts') return reply(200, { id: `acct_${body.contact_email.split('@')[0]}` });
     if (u.pathname.startsWith('/v2/core/accounts/')) return reply(200, { configuration: { merchant: { capabilities: { card_payments: { status: st.card } } } } });
     if (u.pathname === '/v2/core/account_links') return reply(200, { url: `https://connect.stripe.test/${body.account}` });
     if (u.pathname === '/v1/balance_settings') return st.monthly ? reply(200, {}) : reply(400, { error: { message: 'not allowed' } });
     if (u.pathname === '/v1/checkout/sessions' && opts.method === 'POST') {
       const id = `cs_live_${Object.keys(st.sessions).length + 1}`;
-      st.sessions[id] = { id, account: opts.headers['stripe-account'], livemode: key.startsWith('sk_live'), payment_status: 'unpaid', amount_total: 998, currency: body['line_items[0][price_data][currency]'], client_reference_id: body.client_reference_id, metadata: { af_app: body['metadata[af_app]'] }, payment_intent: null };
+      st.sessions[id] = { id, account: opts.headers['stripe-account'], livemode: !key.startsWith('sk_test'), payment_status: 'unpaid', amount_total: 998, currency: body['line_items[0][price_data][currency]'], client_reference_id: body.client_reference_id, metadata: { af_app: body['metadata[af_app]'] }, payment_intent: null };
       return reply(200, { id, url: `https://checkout.stripe.test/${id}` });
     }
     if (u.pathname === '/v1/checkout/sessions') return reply(200, { data: Object.values(st.sessions).filter((s) => s.pi === u.searchParams.get('payment_intent')) });
@@ -51,7 +55,7 @@ async function setup(t, { key = 'sk_live_pay', env = {} } = {}) {
   const paymentsAppFetch = async (url, opts) => { st.nudges.push({ url, body: JSON.parse(opts.body) }); if (st.appStatus === 0) throw new Error('ECONNREFUSED'); return { status: st.appStatus }; };
   const srv = createApp(cfg, {
     log: quiet, host: async () => ({ totalMb: 4096, availableMb: 3000, load: 0.1, cpus: 2, diskFreeGb: 60, diskTotalGb: 80 }), paymentsFetch, paymentsAppFetch,
-    stripeFetch: async () => ({ ok: false, json: async () => ({}) }),
+    stripeFetch: async (u) => (/\/v1\/prices\//.test(u) ? { ok: true, json: async () => ({ unit_amount: /price_p/.test(u) ? 3500 : 1500, currency: 'gbp', recurring: { interval: 'month' } }) } : { ok: false, json: async () => ({}) }),
     coolify: { getApp: async () => ({ status: 'running' }), setEnv: async (uuid, k, v) => { (st.envs[uuid] ||= {})[k] = v; }, deploy: async () => ({}), restartApp: async () => ({}) },
   });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -65,14 +69,20 @@ async function setup(t, { key = 'sk_live_pay', env = {} } = {}) {
     const csrf = /name="csrf" value="([^"]+)"/.exec(await home(email))[1];
     return fetch(`${url}/apps/${slug}/payments`, { method: 'POST', redirect: 'manual', headers: { cookie: cookie(email), 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ csrf, ...form }).toString() });
   };
+  const admin = async (email, audience) => {
+    const csrf = /name="csrf" value="([^"]+)"/.exec(await home(email))[1];
+    return fetch(`${url}/admin/payments`, { method: 'POST', redirect: 'manual', headers: { cookie: cookie(email), 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ csrf, audience }).toString() });
+  };
+  // The sales page, as a visitor sees it, with its list of plans.
+  const plansPage = async () => { const page = await new Promise((ok, no) => http.get({ host: '127.0.0.1', port: srv.address().port, path: '/', headers: { host: 'appfactory.build' } }, (res) => { let b = ''; res.on('data', (d) => { b += d; }); res.on('end', () => ok(b)); }).on('error', no)); has(page, /Webhooks on public apps|Connectors and webhooks/); return page; };
   const api = (slug, method, p, body, auth = appPaymentsKey(cfg, slug)) => fetch(`${url}/api/payments${p}`, { method, headers: { authorization: `Bearer ${auth}`, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
   const hook = (event, secret = WH) => {
-    const body = JSON.stringify({ livemode: key.startsWith('sk_live'), created: Math.floor(Date.now() / 1000), ...event });
+    const body = JSON.stringify({ livemode: !key.startsWith('sk_test'), created: Math.floor(Date.now() / 1000), ...event });
     const ts = Math.floor(Date.now() / 1000);
     return fetch(`${url}/stripe/connect-webhook`, { method: 'POST', body, headers: { 'stripe-signature': `t=${ts},v1=${crypto.createHmac('sha256', secret).update(`${ts}.${body}`).digest('hex')}` } });
   };
   const data = async () => JSON.parse(await fs.readFile(path.join(dir, 'apps.json'), 'utf8'));
-  return { cfg, st, url, home, get, post, api, hook, data };
+  return { cfg, st, plansPage, dir, home, get, post, admin, api, hook, data };
 }
 const book = { items: [{ name: 'The New State', amount: 499, quantity: 2 }], currency: 'GBP', reference: 'order-1', success_path: '/thanks?x=1' };
 
@@ -199,21 +209,63 @@ test('payments: the app is told when it is paid or refunded, and Stripe tries ag
 });
 
 test('payments: with a test key only an admin\'s own apps can use it, and nothing is advertised', async (t) => {
-  const { st, url, home, post } = await setup(t, { key: 'sk_test_pay' });
+  const { st, plansPage, home, post } = await setup(t, { key: 'sk_test_pay' });
   st.card = 'active';
   hasNot(await home('p@x.com'), /Take payments<\/span>/);
   assert.equal((await post('p@x.com', 'shop', { do: 'start', country: 'gb' })).status, 403);
   assert.equal((await post('rob@gmail.com', 'mine', { do: 'start', country: 'gb' })).status, 200);
   has(await home('rob@gmail.com'), /Test mode: no real money moves/);
-  hasNot(await (await fetch(url)).text(), /Built-in payments/);
+  hasNot(await plansPage(), /Built-in payments/);
 });
 
-test('payments: off without a key', async (t) => {
-  const { url, home, api, hook } = await setup(t, { key: '' });
-  hasNot(await home('p@x.com'), /Take payments<\/span>/);
-  assert.equal((await api('shop', 'POST', '/checkout', book)).status, 404);
+test('payments: an admin switches it on with the key plans use, first for their own apps', async (t) => {
+  const { st, plansPage, dir, home, get, post, admin, api, hook } = await setup(t, { key: '' });
+  st.card = 'active';
+  // Off to begin with.
+  hasNot(await home('rob@gmail.com'), /Take payments<\/span>/);
+  has(await (await get('rob@gmail.com', '/admin')).text(), /Payments in apps[\s\S]*Off</);
   assert.equal((await hook({ type: 'x' })).status, 404);
-  hasNot(await (await fetch(url)).text(), /Built-in payments/);
+  assert.equal(st.calls.length, 0);
+  assert.equal((await admin('p@x.com', 'all')).status, 403, 'admins only');
+
+  // Connect not turned on in Stripe: says so, and stays off.
+  st.connect = false;
+  let r = await admin('rob@gmail.com', 'admins');
+  assert.equal(r.status, 502);
+  has(await r.text(), /Turn on Connect/);
+  hasNot(await home('rob@gmail.com'), /Take payments<\/span>/);
+
+  st.connect = true;
+  st.hooks = [{ id: 'we_old', url: 'https://factory.appfactory.build/stripe/connect-webhook' }, { id: 'we_plans', url: 'https://factory.appfactory.build/stripe/webhook' }];
+  r = await admin('rob@gmail.com', 'admins');
+  assert.equal(r.status, 303);
+  const made = st.calls.find((c) => c.method === 'POST' && c.path === '/v1/webhook_endpoints');
+  assert.equal(made.body.connect, 'true');
+  assert.equal(made.body['enabled_events[2]'], 'charge.refunded');
+  assert.deepEqual(st.calls.filter((c) => c.method === 'DELETE').map((c) => c.path), ['/v1/webhook_endpoints/we_old'], 'the webhook for plans is left alone');
+  assert.equal((await fs.stat(path.join(dir, 'payments.json'))).mode & 0o777, 0o600);
+  has(await home('rob@gmail.com'), /Take payments<\/span>/);
+  hasNot(await home('p@x.com'), /Take payments<\/span>/);
+  assert.equal((await post('p@x.com', 'shop', { do: 'start', country: 'gb' })).status, 403);
+  hasNot(await plansPage(), /Built-in payments/);
+
+  // Everyone on Pro. The webhook is made once.
+  await admin('rob@gmail.com', 'all');
+  assert.equal(st.calls.filter((c) => c.method === 'POST' && c.path === '/v1/webhook_endpoints').length, 1);
+  has(await plansPage(), /Built-in payments/);
+  assert.equal((await post('p@x.com', 'shop', { do: 'start', country: 'gb' })).status, 200);
+  const { id } = await (await api('shop', 'POST', '/checkout', book)).json();
+  const paid = { type: 'checkout.session.completed', account: 'acct_p', data: { object: { id, payment_status: 'paid', metadata: { af_app: 'shop' } } } };
+  assert.equal((await hook(paid, 'whsec_made')).status, 200);
+  assert.equal(st.nudges.length, 1);
+
+  // Off again: no new sales, but earlier ones can still be looked up and refunds still arrive.
+  await admin('rob@gmail.com', 'off');
+  assert.equal((await api('shop', 'POST', '/checkout', book)).status, 403);
+  assert.equal((await api('shop', 'GET', `/checkout/${id}`)).status, 200);
+  assert.equal((await hook(paid, 'whsec_made')).status, 200);
+  assert.equal(st.nudges.length, 2);
+  hasNot(await plansPage(), /Built-in payments/);
 });
 
 test('payments: a sleeping app is woken and told later; the AI building an app is told how to sell', async () => {
