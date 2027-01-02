@@ -597,7 +597,7 @@ function paymentsSection(app, { user, info }) {
   const mine = app.createdBy === user.email;
   const btn = (act, label, extra = '', cls = '') => `<form method="post" action="/apps/${esc(app.slug)}/payments" style="margin-top:10px">${csrf}<input type="hidden" name="do" value="${act}">${extra}<button${cls ? ` class="${cls}"` : ''}>${label}</button></form>`;
   const test = info.mode === 'test' ? '<div class="note" style="margin-top:10px">Test mode: no real money moves. Only App Factory admins see this.</div>' : '';
-  const p = (t) => `<p class="meta" style="margin:10px 0 0">${t}</p>`;
+  const p = (t) => `<p class="meta" style="margin-top:10px;margin-bottom:0">${t}</p>`;
   const fees = `Stripe takes its card fee from each sale${info.feePercent ? `, and ${esc(BRAND)} takes ${esc(info.feePercent)}%` : ` and ${esc(BRAND)} takes nothing`}.`;
   if (info.refusal) return `<details>${sum('Take payments', 'Pro')}${test}${p(`Sell things in your app, with the money paid to your own bank account. ${esc(info.refusal)}. <a href="/plans">See Pro</a>`)}</details>`;
   if (!info.on) {
@@ -608,7 +608,7 @@ ${mine ? btn('start', info.linked ? 'Turn on for this app' : 'Set up payments', 
   const off = btn('stop', 'Turn off for this app', '', 'ghost small');
   if (!info.ready) return `<details open>${sum('Take payments', 'finish setting up')}${test}${p('Stripe still needs to check who you are and where to send the money. Until then this app can\'t take payments.')}${mine ? btn('continue', 'Continue with Stripe') : ''}${off}</details>`;
   return `<details>${sum('Take payments', info.mode === 'test' ? 'on (test)' : 'on')}${test}${p(`This app can take payments. Ask your AI to add what you want to sell. ${fees} ${info.payouts === 'monthly' ? 'Stripe pays your bank on the last day of each month.' : 'Stripe pays your bank on its usual schedule, which you can change in your Stripe dashboard.'}`)}
-<p style="margin:10px 0 0"><a class="btn ghost" href="https://dashboard.stripe.com/${info.mode === 'test' ? 'test/' : ''}payments" target="_blank" rel="noopener">Sales and refunds in Stripe</a></p>${off}</details>`;
+<p style="margin-top:10px;margin-bottom:0"><a class="btn ghost" href="https://dashboard.stripe.com/${info.mode === 'test' ? 'test/' : ''}payments" target="_blank" rel="noopener">Sales and refunds in Stripe</a></p>${off}</details>`;
 }
 
 // Paths of the app that skip sign-in, for callers that can't sign in.
