@@ -12,7 +12,7 @@ import { createGitHub } from './github.js';
 import { createCoolify } from './coolify.js';
 import { createRegistry } from './registry.js';
 import { createProvisioner, toSlug, validateSlug, isActive } from './provision.js';
-import { secretsPage, helpPage, loginPage, homePage, adminPage, usersPage, errorPage, nativeLoginPage, connectPage, guidancePage, setBrand, plansPage, planName, planPrice, landingPage, limitsPage, legalPage, acceptPage, healthParts } from './views.js';
+import { messagesPage, secretsPage, helpPage, loginPage, homePage, adminPage, usersPage, errorPage, nativeLoginPage, connectPage, guidancePage, setBrand, plansPage, planName, planPrice, landingPage, limitsPage, legalPage, acceptPage, healthParts } from './views.js';
 import { createLimits, FIELDS } from './limits.js';
 import { createTickets, KINDS as REQUEST_KINDS, STATUSES as REQUEST_STATUSES } from './tickets.js';
 import { createBuildQueue } from './queue.js';
@@ -29,6 +29,7 @@ import { scanSecretUse } from './secretscan.js';
 import { createGuidance } from './guidance.js';
 import { createAppFetch } from './appfetch.js';
 import { createMailer } from './mailer.js';
+import { createDiscussions } from './discussions.js';
 import { createDomains } from './domains.js';
 import { createAndroid, MAX_APK_BYTES } from './android.js';
 import { VERSION } from './version.js';
@@ -98,6 +99,8 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   const mailer = deps.mailer || createMailer({ cfg, log: deps.log || console, ...(deps.mailFetch ? { fetchImpl: deps.mailFetch } : {}) });
   // Requests from the "Get help" button and from customers' AIs (src/tickets.js).
   const tickets = deps.tickets || createTickets({ cfg, log: deps.log || console });
+  // Messages between an app's owner and editors (src/discussions.js).
+  const discussions = createDiscussions({ cfg });
   const ipOf = (req) => String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket?.remoteAddress || '';
   // Who hears about a new request: SUPPORT_EMAIL, else the admins.
   const helpInbox = () => cfg.supportEmail || cfg.adminEmails[0] || '';
@@ -281,6 +284,12 @@ export function createApp(cfg = loadConfig(), deps = {}) {
         }
       }),
     );
+    // Messages between the people who work on each app. Someone whose free plan has ended
+    // can still read them, so this doesn't go by perms.
+    const messages = {};
+    await Promise.all(apps.filter((a) => a.steps?.repo && editors.canEdit(a, user)).map(async (a) => {
+      try { messages[a.slug] = await ops.messages.counts(a, user); } catch (e) { (deps.log || console).error?.(`[messages] ${a.slug}: ${e.message}`); }
+    }));
     const connectorInfo = { url: oauth.resource, connections: await oauth.connections(user.email) };
     const own = billing.enabled() && !emailInvited(cfg, user.email) ? billing.planOf(user.email) : null;
     const free = own?.id === 'trial' ? billing.freeStatus(user.email) : null;
@@ -294,12 +303,71 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     await android.ready;
     const androidInfo = android.enabled() ? { status: (a) => android.status(a), refusal: (a) => android.refusal(a) } : null;
     const healthView = seesHealth(user) ? await healthFor(user, apps) : null;
-    send(res, status, homePage({ health: healthView, androidInfo, myTickets: tickets.list({ status: 'all', email: user.email, limit: 10 }), domainInfo, isOver: (a) => billing.enabled() && limits.overRequests(a), refCode: cfg.publicApps ? refCodeOf(user.email) : '', limitsOf: (a) => limits.forApp(a), allowance, upsell, user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo, plan, readOnly }));
+    send(res, status, homePage({ messages, health: healthView, androidInfo, myTickets: tickets.list({ status: 'all', email: user.email, limit: 10 }), domainInfo, isOver: (a) => billing.enabled() && limits.overRequests(a), refCode: cfg.publicApps ? refCodeOf(user.email) : '', limitsOf: (a) => limits.forApp(a), allowance, upsell, user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo, plan, readOnly }));
   }
 
   // The actions behind the website's buttons, shared with the connector (src/mcp.js).
   // Each returns { error } with a message for the person, or the result.
+  // Who an app's messages are for: its owner and its editors.
+  const members = (app) => [app.createdBy, ...(app.editors || []).map((e) => e.email)].map((e) => String(e).toLowerCase());
+  // Emails people about a message. In the background: a slow email never holds up the sender.
+  function emailMessage(app, m, to) {
+    (async () => {
+      if (!mailer.enabled?.()) return;
+      const url = `${cfg.publicUrl}/apps/${app.slug}/messages`;
+      const quote = m.text.length > 300 ? `${m.text.slice(0, 300)}…` : m.text;
+      const subject = m.event === 'rejected' ? `Your change to ${app.name} was turned down` : `${m.name} sent a message about ${app.name}`;
+      const lines = m.event === 'rejected'
+        ? [`${m.name} turned down your change to ${app.name}.${quote ? ' The reason:' : ''}`, ...(quote ? [quote] : []), 'Your work is kept, so it can be brought back.']
+        : [`${m.name} wrote${m.branch ? ` about the change on ${m.branch}` : ''}:`, quote];
+      for (const email of to) {
+        // Only people who have joined: being added to an app isn't a way to be sent mail.
+        if (!(await ops.termsOk(email))) continue;
+        await mailer.notify(email, subject, [...lines, `Read and reply: ${url}`, `Or ask your AI: "Show me the messages on ${app.slug}".`]);
+      }
+    })().catch((e) => (deps.log || console).error?.(`[messages] ${app.slug}: ${e.message}`));
+  }
+
   const ops = {
+    // Messages between the people who work on an app. Callers have checked canEdit.
+    messages: {
+      async post(app, user, { text, branch, via }) {
+        const b = String(branch || '').trim() || null;
+        if (b) {
+          if (!app.review?.enabled) return { error: `Review isn't on for ${app.name}, so there are no waiting changes to comment on. Send the message to the app's board instead.` };
+          if (!/^[A-Za-z0-9._/-]{1,100}$/.test(b) || b.includes('..') || /^(rescued|rejected)\//.test(b) || !(await github.branchSha(cfg.githubOwner, app.repo, b))) return { error: `There is no waiting change called "${b.slice(0, 100)}".` };
+        }
+        const r = await discussions.post(app, user, { text, branch: b, via });
+        if (r.error) return r;
+        // Admins who have joined in hear the answers too.
+        const joined = (await discussions.read(app, user.email)).messages.map((m) => m.by).filter((e) => cfg.adminEmails.includes(e));
+        emailMessage(app, r.message, await discussions.toEmail(app, r.message, [...members(app), ...joined]));
+        return r;
+      },
+      read: (app, user, opts) => discussions.read(app, user.email, opts),
+      thread: (app, branch) => discussions.thread(app, branch),
+      // An admin who isn't one of the app's people isn't told about its messages.
+      async counts(app, user) {
+        const c = await discussions.counts(app, user.email);
+        return members(app).includes(user.email.toLowerCase()) ? c : { ...c, unread: 0 };
+      },
+      async rejected(app, user, branch, reason) {
+        const m = await discussions.rejected(app, user, branch, reason);
+        const to = [];
+        for (const email of members(app)) {
+          const person = await registry.getUser(email);
+          const login = person?.verified && person.githubUser ? person.githubUser : email.split('@')[0].replace(/[^a-z0-9-]/gi, '-');
+          if (email !== m.by && review.personalBranch(login) === branch) to.push(email);
+        }
+        emailMessage(app, m, to);
+      },
+      combined: (app, user, branch, into) => discussions.combined(app, user, branch, into),
+      // `done` resolves to true once the change is live (see review.approve).
+      approved(app, user, branch, done) {
+        done.then((live) => live && discussions.published(app, user, branch))
+          .catch((e) => (deps.log || console).error?.(`[review] ${app.slug}: ${e.message}`));
+      },
+    },
     // Requests: customers' AIs file them (send_feedback); admins' AIs handle them.
     requests: {
       kinds: REQUEST_KINDS,
@@ -1227,6 +1295,22 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       return redirect(res, '/?linked=1', { 'set-cookie': cookie(GH_COOKIE, '', { maxAge: 0, secure }) });
     }
 
+    // The app's message board, or one waiting change's comments (?change=<branch>).
+    const ms = p.match(/^\/apps\/([a-z0-9-]+)\/messages$/);
+    if (ms && (req.method === 'GET' || req.method === 'POST')) {
+      const app = await ownedApp(res, user, ms[1], 'edit');
+      if (!app) return;
+      const branch = String((req.method === 'POST' ? form.change : url.searchParams.get('change')) || '').slice(0, 100) || null;
+      let error = null;
+      if (req.method === 'POST') {
+        const r = await ops.messages.post(app, user, { text: form.text, branch });
+        if (!r.error) return redirect(res, `/apps/${app.slug}/messages${branch ? `?change=${encodeURIComponent(branch)}` : ''}#end`);
+        error = r.error;
+      }
+      const { messages } = await ops.messages.read(app, user, { branch, mark: true });
+      return send(res, error ? 400 : 200, messagesPage({ user, app, branch, messages, error, text: error ? form.text : '', canPost: !isReadOnly(user.email) }));
+    }
+
     const rv = p.match(/^\/apps\/([a-z0-9-]+)\/review\/(on|off|approve|update)$/);
     if (rv && req.method === 'POST') {
       const [, slug, action] = rv;
@@ -1241,7 +1325,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
         if (action === 'update') await review.update(app, String(form.branch || ''));
         if (action === 'approve') {
           const { done } = await review.approve(app, String(form.branch || ''), user);
-          done.catch((e) => (deps.log || console).error?.(`[review] ${e.message}`));
+          ops.messages.approved(app, user, String(form.branch || ''), done);
         }
       } catch (e) {
         if (action === 'approve' || action === 'update' || e.conflict) return renderHome(res, user, { error: `${app.name}: ${e.message}`, status: 400 });
@@ -1449,6 +1533,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
           // The repo is deleted for good. If GitHub refuses, the app stays listed with the error,
           // and removing it again picks up from here.
           if (app.repo) await github.deleteRepo(cfg.githubOwner, app.repo);
+          await discussions.remove(slug);
           await registry.remove(slug);
         }
       } catch (e) {

@@ -200,6 +200,8 @@ export function createReview({ cfg, github, coolify, registry, provisioner, log 
           } catch (e) {
             log.error?.(`[review] ${a.slug}: couldn't move main: ${e.message}`);
           }
+          cache.delete(app.slug);
+          return true;
         } else {
           const why = a.error || 'it failed its checks';
           log.error?.(`[review] ${a.slug}: ${branch} failed (${why}); restoring ${prev.slice(0, 7)}`);
@@ -213,7 +215,9 @@ export function createReview({ cfg, github, coolify, registry, provisioner, log 
           await registry.put(b);
         }
         cache.delete(app.slug);
+        return false;
       });
+      // `done` resolves to whether it went live.
       return { done }; // checks above have passed; the build carries on in the background
     },
   };

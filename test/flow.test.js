@@ -1439,7 +1439,7 @@ test('an AI tool can make an app, change its code, watch the build and configure
   assert.match(init.json.result.instructions, /read APP\.md and CLAUDE\.md/);
   assert.equal((await rpc(T, 'notifications/initialized', undefined, null)).status, 202);
   const list = (await rpc(T, 'tools/list')).json.result.tools;
-  assert.deepEqual(list.map((x) => x.name), ['whoami', 'list_guidance', 'read_guidance', 'list_apps', 'create_app', 'get_app', 'list_files', 'read_file', 'write_files', 'deploy', 'get_build_status', 'fetch_app_path', 'get_app_logs', 'set_access', 'add_editor', 'remove_editor', 'set_own_web_address', 'move_own_web_address', 'set_review', 'enable_storage', 'list_changes', 'get_change', 'update_change', 'combine_changes', 'approve_change', 'reject_change', 'get_factory_status', 'send_feedback', 'list_requests', 'get_request', 'reply_request', 'update_request', 'build_android_app', 'get_android_app', 'list_settings', 'request_secret', 'set_setting']);
+  assert.deepEqual(list.map((x) => x.name), ['whoami', 'list_guidance', 'read_guidance', 'list_apps', 'create_app', 'get_app', 'list_files', 'read_file', 'write_files', 'deploy', 'get_build_status', 'fetch_app_path', 'get_app_logs', 'set_access', 'add_editor', 'remove_editor', 'set_own_web_address', 'move_own_web_address', 'list_messages', 'post_message', 'set_review', 'enable_storage', 'list_changes', 'get_change', 'update_change', 'combine_changes', 'approve_change', 'reject_change', 'get_factory_status', 'send_feedback', 'list_requests', 'get_request', 'reply_request', 'update_request', 'build_android_app', 'get_android_app', 'list_settings', 'request_secret', 'set_setting']);
   assert.ok(list.every((x) => x.inputSchema.type === 'object' && x.description.length > 20));
   assert.equal(list.find((x) => x.name === 'read_file').annotations.readOnlyHint, true);
   assert.equal(list.some((x) => /delete|remove_app|open_path/.test(x.name)), false, 'removing an app and opening paths stay on the website');
@@ -1735,10 +1735,45 @@ test('the owner\'s AI merges several people\'s changes, settles clashes and publ
   }
   assert.match((await tool(E, 'update_change', { app: 'merge-team', branch: 'edit/vik' })).error, /your own branch/);
 
+  // They talk it over: on the board, and on the change itself.
+  assert.match((await tool(E, 'post_message', { app: 'merge-team', text: '  ' })).error, /Write a message first/);
+  assert.match((await tool(E, 'post_message', { app: 'merge-team', text: 'x'.repeat(2001) })).error, /too long/);
+  assert.match((await tool(D, 'post_message', { app: 'merge-team', text: 'hm', branch: 'edit/nobody' })).error, /no waiting change/);
+  assert.deepEqual((await tool(D, 'post_message', { app: 'merge-team', text: 'Is the greeting final?', branch: 'edit/uma' })).seen_by, ['uma@ewater.services', 'vik@ewater.services']);
+  assert.match((await tool(E, 'get_app', { app: 'merge-team' })).unread_messages, /^1:/);
+  assert.equal((await tool(D, 'get_app', { app: 'merge-team' })).unread_messages, undefined, 'not told about your own message');
+  const said = await tool(E, 'list_messages', { app: 'merge-team' });
+  assert.equal(said.unread, 1);
+  assert.deepEqual([said.messages[0].from, said.messages[0].about_change, said.messages[0].says], ['Dana Diver (dana@ewater.services)', 'edit/uma', 'Is the greeting final?']);
+  assert.equal((await tool(E, 'get_app', { app: 'merge-team' })).unread_messages, undefined, 'read now');
+  assert.deepEqual((await tool(E, 'get_change', { app: 'merge-team', branch: 'edit/uma' })).comments.map((c) => c.says), ['Is the greeting final?']);
+  assert.deepEqual((await tool(D, 'list_changes', { app: 'merge-team' })).changes.map((c) => [c.branch, c.comments]), [['edit/uma', 1], ['edit/vik', 0]]);
+  // On the website: a count on the card, and a page where text is shown as text.
+  const umaWeb = await signIn({ email: 'uma@ewater.services', hd: 'ewater.services', name: 'Uma Eel' });
+  const card = await (await fetch(factoryUrl, { headers: { cookie: umaWeb.cookie } })).text();
+  assert.match(card, /messages\?change=edit%2Fuma">Comments \(1\)/);
+  const sendWeb = (cookie, body) => fetch(`${factoryUrl}/apps/merge-team/messages`, { method: 'POST', redirect: 'manual', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(body) });
+  assert.equal((await sendWeb(umaWeb.cookie, { csrf: 'forged', text: 'no' })).status, 403);
+  const sentWeb = await sendWeb(umaWeb.cookie, { csrf: csrfFrom(card), change: 'edit/uma', text: 'Yes <script>alert(1)</script>' });
+  assert.equal(sentWeb.headers.get('location'), '/apps/merge-team/messages?change=edit%2Fuma#end');
+  const thread = await (await fetch(`${factoryUrl}/apps/merge-team/messages?change=edit/uma`, { headers: { cookie: umaWeb.cookie } })).text();
+  assert.match(thread, /Is the greeting final\?/);
+  assert.match(thread, /Yes &lt;script&gt;alert/);
+  assert.doesNotMatch(thread, /<script>alert\(1\)/);
+  // Someone who doesn't work on the app gets neither.
+  const other = await signIn({ email: 'newbie@ewater.services', hd: 'ewater.services', name: 'New Person' });
+  assert.equal((await fetch(`${factoryUrl}/apps/merge-team/messages`, { headers: { cookie: other.cookie } })).status, 403);
+  const N = (await connectTool(other.cookie)).access_token;
+  for (const name of ['list_messages', 'post_message']) assert.match((await tool(N, name, { app: 'merge-team', text: 'hi' })).error, /its editors or an admin/);
+
   // Publish Uma's. Vik's is now out of date, and can't be published until it is merged.
   assert.equal((await tool(D, 'approve_change', { app: 'merge-team', branch: 'edit/uma' })).publishing, true);
   assert.equal((await published()).last_published.branch, 'edit/uma');
   assert.equal(liveFiles()['src/server.js'], 'console.log("uma")\n');
+  // Live: the change's comments are finished, and stay on the board.
+  const closed = (branch) => waitFor(async () => /put live/.test(await (await fetch(`${factoryUrl}/apps/merge-team/messages?change=${branch}`, { headers: { cookie: danaWeb.cookie } })).text()), 3000);
+  assert.ok(await closed('edit/uma'));
+  assert.deepEqual((await tool(D, 'get_change', { app: 'merge-team', branch: 'edit/uma' })).comments, []);
   const after = await tool(D, 'list_changes', { app: 'merge-team' });
   assert.deepEqual(after.changes.map((c) => [c.branch, c.out_of_date, c.ready_to_approve]), [['edit/vik', true, false]]);
   assert.match((await tool(D, 'approve_change', { app: 'merge-team', branch: 'edit/vik' })).error, /Call update_change first/);
@@ -1769,6 +1804,7 @@ test('the owner\'s AI merges several people\'s changes, settles clashes and publ
   await tool(E, 'write_files', { app: 'merge-team', message: 'uma: colours', files: [{ path: 'style.css', content: 'body{color:teal}' }, { path: 'a.txt', content: 'A' }] });
   await tool(S, 'write_files', { app: 'merge-team', message: 'vik: colours', files: [{ path: 'style.css', content: 'body{color:red}' }, { path: 'b.txt', content: 'B' }] });
   assert.equal((await tool(D, 'combine_changes', { app: 'merge-team', branch: 'edit/uma' })).branch, 'edit/dana');
+  await tool(E, 'post_message', { app: 'merge-team', text: 'Teal to match the logo', branch: 'edit/uma' });
   const clash2 = await tool(D, 'combine_changes', { app: 'merge-team', branch: 'edit/vik' });
   assert.equal(clash2.clash, true);
   assert.deepEqual(clash2.files[0], { path: 'style.css', 'in_edit/dana': { content: 'body{color:teal}' }, 'in_edit/vik': { content: 'body{color:red}' }, before_either: { did_not_exist: true } });
@@ -1779,12 +1815,18 @@ test('the owner\'s AI merges several people\'s changes, settles clashes and publ
   assert.deepEqual(liveFiles(), { 'APP.md': '# App\nRead me first.\n', Dockerfile: 'FROM node:22\n', 'src/server.js': 'console.log("uma and vik")\n', 'uma.txt': 'uma', 'vik.txt': 'vik', 'style.css': 'body{color:teal}h1{color:red}', 'a.txt': 'A', 'b.txt': 'B' });
   assert.deepEqual((await tool(D, 'list_changes', { app: 'merge-team' })).changes, [], 'the combined changes are no longer waiting');
 
+  // Comments on a change that was combined and published with another are finished too.
+  await tool(D, 'post_message', { app: 'merge-team', text: 'Nice work both' });
+  assert.ok(await waitFor(async () => (await (await fetch(`${factoryUrl}/apps/merge-team/messages?change=edit/uma`, { headers: { cookie: danaWeb.cookie } })).text()).split('put live').length === 3, 3000));
+
   // Turning a change down keeps its commits and takes it off the list.
   await tool(S, 'write_files', { app: 'merge-team', message: 'vik: delete everything', delete: ['a.txt'] });
   const no = await tool(D, 'reject_change', { app: 'merge-team', branch: 'edit/vik', reason: 'We need a.txt' });
   assert.equal(no.rejected, true);
   assert.match(no.kept_on, /^rejected\/vik-\d{12}$/);
   assert.ok(repoGit('merge-team').has(no.kept_on));
+  const why = (await tool(S, 'list_messages', { app: 'merge-team' })).messages.at(-1);
+  assert.deepEqual([why.what, why.about_change, why.reason], ['Turned this change down', 'edit/vik', 'We need a.txt'], 'its maker sees why');
   assert.deepEqual((await tool(D, 'list_changes', { app: 'merge-team' })).changes, []);
   assert.equal(repoGit('merge-team').get('edit/vik').at(-1), repoGit('merge-team').get('main').at(-1), 'Vik\'s branch starts again from live');
 
@@ -2024,7 +2066,7 @@ test('get_factory_status: admins see which App Factory is running and whether it
   const { VERSION } = await import('../src/version.js');
   const running = VERSION.split('+')[1];
   const rob = await connectTool((await signIn({ email: 'rob@ewater.services', hd: 'ewater.services' })).cookie);
-  const dana = await connectTool((await signIn({ email: 'dana@ewater.services', hd: 'ewater.services' })).cookie);
+  const dana = await connectTool((await signIn({ email: 'plainuser@ewater.services', hd: 'ewater.services' })).cookie);
   const R = rob.access_token;
 
   // Not for everyone.

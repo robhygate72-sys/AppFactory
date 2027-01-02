@@ -83,6 +83,7 @@ footer{max-width:920px;margin:0 auto;padding:0 16px 24px;color:var(--muted);font
 .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center}.acts form{margin:0}
 .sets{border:1px solid var(--line);border-radius:10px;margin-top:14px;overflow:hidden}.sets>details{margin:0;border-top:1px solid var(--line)}.sets>details:first-child{border-top:0}
 .sets>details>summary{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 14px;color:var(--ink);font-size:15px;list-style:none}.sets>details>summary::-webkit-details-marker{display:none}
+.sets>.set-link{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 14px;color:var(--ink);font-size:15px;text-decoration:none;border-top:1px solid var(--line)}.sets>.set-link:first-child{border-top:0}
 .sets .val{color:var(--muted);text-align:right;display:flex;gap:8px;align-items:center}.sets .val::after{content:'';border:solid var(--muted);border-width:0 2px 2px 0;padding:3px;transform:rotate(-45deg);transition:transform .15s}.sets>details[open]>summary .val::after{transform:rotate(45deg)}
 .sets>details[open]>summary{font-weight:600;background:#f7fafc}.sets>details[open]{padding-bottom:14px}.sets>details>:not(summary){margin-left:14px;margin-right:14px}.sets .danger-row>summary{color:var(--bad)}
 .more{margin-top:12px;font-size:13px;color:var(--muted);display:flex;gap:6px 14px;flex-wrap:wrap;align-items:center}.more form{margin:0}.more button{background:none;border:0;padding:0;color:var(--brand);font-size:13px;font-weight:400;text-decoration:underline}
@@ -397,7 +398,7 @@ const sum = (label, value) => `<summary><span>${label}</span><span class="val">$
 const short = (sha) => esc(String(sha || '').slice(0, 7));
 const when = (iso) => esc(String(iso || '').slice(0, 16).replace('T', ' '));
 
-function reviewSection(app, { user, cfg, canManage, review, profile }) {
+function reviewSection(app, { user, cfg, canManage, review, profile, messages }) {
   const r = app.review || {};
   const csrf = `<input type="hidden" name="csrf" value="${esc(user.csrf)}">`;
   if (!r.enabled) {
@@ -414,6 +415,7 @@ function reviewSection(app, { user, cfg, canManage, review, profile }) {
 ${c.direct ? '<br><span class="pill warn">Pushed straight to main</span> <span class="meta">not live yet: with review on, main waits for approval like any other branch</span>' : ''}
 ${c.behind > 0 ? '<br><span class="pill warn">Out of date</span> <span class="meta">missing changes that are already live</span>' : ''}</div>
 <div class="editor-actions"><a href="${esc(c.url)}" target="_blank" rel="noopener">See changes</a>
+<a href="/apps/${esc(app.slug)}/messages?change=${encodeURIComponent(c.branch)}">${messages?.on(c.branch) ? `Comments (${messages.on(c.branch)})` : 'Comment'}</a>
 ${c.behind > 0
   ? `<form method="post" action="/apps/${esc(app.slug)}/review/update" style="margin:0">${csrf}<input type="hidden" name="branch" value="${esc(c.branch)}"><button class="ghost small">Bring up to date</button></form>`
   : canManage
@@ -428,6 +430,35 @@ ${r.pending ? `<div class="note" style="margin-top:8px">Going live: <b>${esc(r.p
 ${review?.error ? `<div class="err">Couldn't read the branches: ${esc(review.error)}</div>` : items || '<p class="meta">Nothing waiting.</p>'}
 ${canManage ? `<form method="post" action="/apps/${esc(app.slug)}/review/off" style="margin-top:10px" onsubmit="return confirm('Turn review off? From then on, every push to main goes live straight away.')">${csrf}<button class="ghost small">Turn off review</button></form>` : ''}
 </details>`;
+}
+
+// The row on an app's card that opens its message board.
+function messagesRow(app, messages) {
+  if (!messages) return '';
+  return `<a class="set-link" href="/apps/${esc(app.slug)}/messages"><span>Messages</span><span class="val">${messages.unread ? `<span class="pill warn">${messages.unread} new</span>` : messages.total || 'none yet'}</span></a>`;
+}
+
+// An app's message board, or the comments on one waiting change.
+export function messagesPage({ user, app, branch = null, messages, error = null, text = '', canPost = true }) {
+  const board = `/apps/${esc(app.slug)}/messages`;
+  const about = (m) => (m.branch && !branch ? `<a href="${board}?change=${encodeURIComponent(m.branch)}">${esc(m.branch)}</a>` : '');
+  const what = { rejected: 'turned down', published: 'put live', combined: 'combined' };
+  const items = messages.map((m) => (m.event
+    ? `<div class="msg event"><div class="meta"><b>${esc(m.name)}</b> ${what[m.event] || ''} ${about(m) || 'this change'}${m.into ? ` into ${esc(m.into)}` : ''} · ${when(m.at)}</div>${m.text ? `<p>${esc(m.text)}</p>` : ''}</div>`
+    : `<div class="msg${m.by === user.email.toLowerCase() ? ' mine' : ''}"><div class="meta"><b>${esc(m.name)}</b>${m.via ? ` via ${esc(m.via)}` : ''}${about(m) ? ` on ${about(m)}` : ''} · ${when(m.at)}</div><p>${esc(m.text)}</p></div>`)).join('');
+  return layout({
+    title: `${branch ? 'Comments' : 'Messages'}: ${app.name}`,
+    user,
+    body: `<style>.msg{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:0 0 10px;background:#fff}.msg.mine{background:#f2f8fb}.msg.event{border-style:dashed}.msg p{margin:4px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}</style>
+<div class="card"><p class="meta" style="margin:0 0 6px"><a href="/#app-${esc(app.slug)}">${esc(app.name)}</a>${branch ? ` · <a href="${board}">All messages</a>` : ''}</p>
+<h1 style="overflow-wrap:anywhere">${branch ? `Comments on ${esc(branch)}` : 'Messages'}</h1>
+<p class="meta">For the people who work on ${esc(app.name)}: its owner and editors. App Factory's admins can read them too. Times are UTC.</p>
+${items || `<p class="meta">${branch ? 'No comments yet.' : 'No messages yet.'}</p>`}
+${error ? `<div class="err">${esc(error)}</div>` : ''}
+${canPost ? `<form id="end" method="post" action="${board}"><input type="hidden" name="csrf" value="${esc(user.csrf)}">${branch ? `<input type="hidden" name="change" value="${esc(branch)}">` : ''}
+<textarea name="text" rows="3" maxlength="2000" required aria-label="Your message" placeholder="${branch ? 'Say what you think of this change' : 'Write to everyone who works on this app'}">${esc(text)}</textarea>
+<button style="margin-top:8px">Send</button></form>` : '<p class="meta" id="end">Your free plan has ended, so you can read messages but not send them. <a href="/plans">Upgrade</a></p>'}</div>`,
+  });
 }
 
 const accessModeOf = (app) => (['selected', 'owner', 'public'].includes(app.access?.mode) ? app.access.mode : 'all');
@@ -647,7 +678,7 @@ export function chatLink(app, cfg) {
   return `https://claude.ai/new?q=${encodeURIComponent(connectorPrompt(app, { cfg }))}`;
 }
 
-function appCard(app, { user, cfg, live, perms, review, profile, storageReady, connected = false, refCode, limitsOf, isOver, domainInfo = null, androidInfo = null, readOnly = false, health = null, targets = [] }) {
+function appCard(app, { user, cfg, live, perms, review, profile, storageReady, connected = false, refCode, limitsOf, isOver, domainInfo = null, androidInfo = null, readOnly = false, health = null, targets = [], messages = null }) {
   const canManage = perms ? perms.canManage(app) : user.isAdmin || app.createdBy === user.email;
   const canEdit = perms ? perms.canEdit(app) : canManage;
   const linked = !!(profile?.verified && profile.githubUser);
@@ -682,7 +713,8 @@ function appCard(app, { user, cfg, live, perms, review, profile, storageReady, c
   const rows = [
     app.coolifyUuid && canManage ? accessSection(app, { user, cfg, canManage }) : '',
     app.steps.repo && canManage ? editorsSection(app, { user, cfg }) : '',
-    set ? reviewSection(app, { user, cfg, canManage: canPublish, review, profile }) : '',
+    messagesRow(app, messages),
+    set ? reviewSection(app, { user, cfg, canManage: canPublish, review, profile, messages }) : '',
     set && canManage ? secretsSection(app, { user }) : '',
     set ? storageSection(app, { user, canManage, storageReady }) : '',
     set && (!lim || lim.openPaths) ? openSection(app, { user, canManage }) : '',
@@ -812,13 +844,13 @@ ${askTerms ? `${termsChanged ? '<p><b>Our terms have changed.</b> Please agree t
   });
 }
 
-export function homePage({ user, cfg, apps, live, error, notice, form = {}, missing = [], profile = {}, waiting = [], perms, reviews = {}, storageReady = false, connector = null, plan = null, upsell = null, refCode = '', limitsOf = null, allowance = null, isOver = null, domainInfo = null, androidInfo = null, myTickets = [], readOnly = false, health = null }) {
+export function homePage({ messages = {}, user, cfg, apps, live, error, notice, form = {}, missing = [], profile = {}, waiting = [], perms, reviews = {}, storageReady = false, connector = null, plan = null, upsell = null, refCode = '', limitsOf = null, allowance = null, isOver = null, domainInfo = null, androidInfo = null, myTickets = [], readOnly = false, health = null }) {
   const busy = apps.some((a) => ['queued', 'provisioning', 'building', 'checking'].includes(a.status));
   const mine = apps.filter((a) => a.createdBy === user.email);
   const editing = apps.filter((a) => a.createdBy !== user.email && (a.editors || []).some((e) => e.email === user.email));
   const others = apps.filter((a) => a.createdBy !== user.email && !editing.includes(a));
   const connected = !!connector?.connections?.length;
-  const card = (a) => appCard(a, { user, cfg, live: live[a.slug], perms, review: reviews[a.slug], profile, storageReady, connected, refCode, limitsOf, isOver, domainInfo, androidInfo, readOnly, health: health?.apps[a.slug], targets: apps });
+  const card = (a) => appCard(a, { user, cfg, live: live[a.slug], perms, review: reviews[a.slug], profile, storageReady, connected, refCode, limitsOf, isOver, domainInfo, androidInfo, readOnly, health: health?.apps[a.slug], targets: apps, messages: messages[a.slug] });
   const mayCreate = cfg.githubOptional || (profile.verified && profile.githubUser) || user.isAdmin;
   const planName = plan?.id ? plan.id.charAt(0).toUpperCase() + plan.id.slice(1) : '';
   return layout({
