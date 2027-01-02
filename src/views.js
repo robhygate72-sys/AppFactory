@@ -1175,6 +1175,44 @@ ${LEGAL ? `<p class="meta">Your plan renews monthly until you cancel. ${legalLin
 }
 
 // The sales home page (MARKETING_HOST). Every price on it comes from Stripe.
+// Every plan side by side, from the same limits the server enforces.
+function compareTable(plans, trial) {
+  const cols = [
+    ...(trial ? [{ name: 'Free', price: `£0, ${trial.days} days`, apps: trial.limits.apps, l: trial.limits }] : []),
+    ...plans.filter((p) => p.limits).map((p) => ({ id: p.id, name: planName(p), price: planPrice(p) || 'At checkout', apps: p.maxApps, l: p.limits })),
+  ];
+  if (!cols.length) return '';
+  const top = Math.max(...cols.map((c) => c.l.priority ?? 0));
+  const num = (v, unit = '') => (v == null ? 'No limit' : `${v.toLocaleString('en-GB')}${unit}`);
+  const mem = (v) => (v == null ? 'No limit' : size(v));
+  const yes = (v) => (v ? '✓' : '✗');
+  const rows = [
+    ['Price', (c) => c.price],
+    ['Apps', (c) => num(c.apps)],
+    ['Editors per app', (c) => num(c.l.editorsPerApp)],
+    ['Selected viewers per app', (c) => num(c.l.viewersPerApp)],
+    ['Memory per app', (c) => mem(c.l.memoryMb)],
+    ['CPU per app', (c) => num(c.l.cpus)],
+    ['Database per app', (c) => mem(c.l.storageMb)],
+    ['Code per app', (c) => mem(c.l.repoMb)],
+    ['Builds a day', (c) => num(c.l.buildsPerDay)],
+    ['Longest build', (c) => num(c.l.buildMinutes, ' min')],
+    ['Build queue', (c) => ((c.l.priority ?? 0) >= top ? 'First' : c.l.priority > 0 ? 'Middle' : 'Last')],
+    ['Requests a month per app', (c) => num(c.l.requestsPerMonth)],
+    ['Sleeps when idle', (c) => (c.l.sleepAfterMinutes == null ? 'Never' : `${c.l.sleepAfterMinutes} min`)],
+    ['AI calls a minute', (c) => num(c.l.connectorCallsPerMinute)],
+    ['Log lines', (c) => num(c.l.logLines)],
+    ['Support reply', (c) => (c.l.supportHours == null ? '✗' : c.l.supportHours % 24 === 0 ? `${c.l.supportHours / 24} day${c.l.supportHours === 24 ? '' : 's'}` : `${c.l.supportHours} hours`)],
+    ['"Built with" line', (c) => (c.l.badge ? 'Shown' : 'Removed')],
+    ['Public apps', (c) => yes(c.l.publicApps)],
+    ['Your own domain', (c) => yes(c.l.customDomains)],
+    ['Connectors and webhooks', (c) => yes(c.l.openPaths)],
+    ...(ANDROID ? [['Android app builds a day', (c) => (c.l.androidBuildsPerDay === 0 ? '✗' : num(c.l.androidBuildsPerDay))]] : []),
+    ['Health monitor', (c) => yes(c.id === 'pro')],
+  ];
+  return `<div class="compare"><table><thead><tr><th>Feature</th>${cols.map((c) => `<th>${esc(c.name)}</th>`).join('')}</tr></thead><tbody>${rows.map(([label, value]) => `<tr><th>${esc(label)}</th>${cols.map((c) => `<td>${esc(value(c))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+
 export function landingPage({ cfg, plans = [], ref = '', trial = null }) {
   const f = cfg.publicUrl;
   // Someone who arrived from a share link keeps its code through sign-in and checkout.
@@ -1227,6 +1265,8 @@ footer{padding:36px 0;color:var(--muted);font-size:14px;display:flex;gap:16px;fl
 .mock .was{font-size:14px;color:var(--muted);text-decoration:line-through;text-decoration-color:#E0A0A0;margin:0 0 4px}
 .quote{font-size:clamp(20px,2.6vw,26px);line-height:1.4;max-width:820px;margin:0 auto;text-align:center;font-weight:600}.quote span{color:var(--amber)}
 nav .btn{white-space:nowrap}
+.compare{overflow-x:auto;background:#fff;color:var(--ink);border-radius:16px;margin:0 0 18px}.compare table{width:100%;border-collapse:collapse;font-size:14.5px}.compare th,.compare td{padding:9px 12px;border-bottom:1px solid var(--line);text-align:center}.compare tbody th{text-align:left;font-weight:600}.compare thead th:first-child{text-align:left}
+@media(max-width:560px){.compare table{font-size:12.5px}.compare th,.compare td{padding:7px 6px}}
 @media(max-width:560px){nav a.link{display:none}}
 @media(max-width:860px){.gains,.uses{grid-template-columns:1fr}.gain{padding:18px}.gain .big{font-size:24px}.use{padding:18px}}
 @media(max-width:860px){.hero-grid,.steps,.features,.ais{grid-template-columns:1fr}.mock{transform:none}section{padding:56px 0}}
@@ -1311,7 +1351,7 @@ ${db ? '<div class="feature"><svg viewBox="0 0 24 24" fill="none" stroke-width="
 
 <section class="dark" id="plans"><div class="wrap">
 <h2>Plans</h2><p class="sub">Pick the plan that fits how many apps you want to run. Change or cancel any time.</p>
-${plans.length ? `<div class="plans">${trial ? trialCard(trial, { href: '#start' }) : ''}${planCards(plans, { action: (p) => `${f}/billing/start?plan=${encodeURIComponent(p.id)}${r ? `&${r}` : ''}`, cta: 'Start with' })}${enterpriseCard()}</div><p class="sub" style="font-size:14px;margin:0">Payments are handled securely by Stripe.</p>` : `<div class="plan" style="max-width:520px"><h3>Plans are on their way</h3><p class="plan-desc">Sign in now and you'll be able to choose one as soon as they open.</p><a class="btn" href="${esc(login)}">Sign in</a></div>`}
+${plans.length ? `<div class="plans">${trial ? trialCard(trial, { href: '#start' }) : ''}${planCards(plans, { action: (p) => `${f}/billing/start?plan=${encodeURIComponent(p.id)}${r ? `&${r}` : ''}`, cta: 'Start with' })}${enterpriseCard()}</div>${compareTable(plans, trial)}<p class="sub" style="font-size:14px;margin:0">Payments are handled securely by Stripe.</p>` : `<div class="plan" style="max-width:520px"><h3>Plans are on their way</h3><p class="plan-desc">Sign in now and you'll be able to choose one as soon as they open.</p><a class="btn" href="${esc(login)}">Sign in</a></div>`}
 </div></section>
 
 <section><div class="wrap" style="max-width:820px">
