@@ -52,6 +52,8 @@ function appBrief(app, cfg) {
   const selling = cfg.publicApps
     ? `## Taking payments in a public app
 
+Call \`get_app\` first. If it shows \`payments\`, App Factory has payments built in: follow the \`how\` it gives instead of the Stripe steps here, and the app needs no Stripe keys. Otherwise:
+
 - Use Stripe Checkout, so card details never touch this app. Keep \`STRIPE_SECRET_KEY\` and \`STRIPE_WEBHOOK_SECRET\` in Secrets (\`request_secret\`), never in the repo or the chat.
 - Point the Stripe webhook at a path of your own, such as \`${app.url}/stripe/webhook\`. Anyone can call it, so check \`Stripe-Signature\` against the raw body before believing it, and answer 400 when it is wrong.
 - Stripe can send an event twice, or late. Record each event's id and make a repeat do nothing.

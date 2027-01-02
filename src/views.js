@@ -13,6 +13,7 @@ let HEADER_BRAND = 'eWATER';
 let LEGAL = false;
 // Android apps are on offer (DIGITALOCEAN_TOKEN is set): the plans mention them.
 let ANDROID = false;
+let PAYMENTS = false; // built-in payments, once they are live for everyone
 // The "Get help" button on every page needs the settings (for the connector's address).
 let HELP_CFG = null;
 export function setBrand(cfg) {
@@ -26,6 +27,7 @@ export function setBrand(cfg) {
   PUBLIC_APPS = !!cfg.publicApps;
   LEGAL = !!cfg.requireTerms;
   ANDROID = !!cfg.digitalOceanToken;
+  PAYMENTS = !!cfg.paymentsStripeKey && !/^(sk|rk)_test_/.test(cfg.paymentsStripeKey);
 }
 
 const legalLinks = () => (LEGAL ? DOCS.map(([slug, title]) => `<a href="/${slug}">${esc(title)}</a>`).join(' · ') : '');
@@ -585,6 +587,30 @@ function androidSection(app, { user, cfg, planLimits, androidInfo }) {
   return `<details${s.active ? ' open' : ''}>${sum('Android app', state)}${progressNote}${failed}${get}${form}</details>`;
 }
 
+// Countries offered for a linked Stripe account.
+const COUNTRIES = { gb: 'United Kingdom', ie: 'Ireland', pt: 'Portugal', es: 'Spain', fr: 'France', de: 'Germany', it: 'Italy', nl: 'Netherlands', be: 'Belgium', at: 'Austria', ch: 'Switzerland', dk: 'Denmark', se: 'Sweden', no: 'Norway', fi: 'Finland', pl: 'Poland', us: 'United States', ca: 'Canada', au: 'Australia', nz: 'New Zealand', sg: 'Singapore' };
+
+// Selling things in the app, paid to its owner's bank (src/payments.js).
+function paymentsSection(app, { user, info }) {
+  if (!info) return '';
+  const csrf = `<input type="hidden" name="csrf" value="${esc(user.csrf)}">`;
+  const mine = app.createdBy === user.email;
+  const btn = (act, label, extra = '', cls = '') => `<form method="post" action="/apps/${esc(app.slug)}/payments" style="margin-top:10px">${csrf}<input type="hidden" name="do" value="${act}">${extra}<button${cls ? ` class="${cls}"` : ''}>${label}</button></form>`;
+  const test = info.mode === 'test' ? '<div class="note" style="margin-top:10px">Test mode: no real money moves. Only App Factory admins see this.</div>' : '';
+  const p = (t) => `<p class="meta" style="margin:10px 0 0">${t}</p>`;
+  const fees = `Stripe takes its card fee from each sale${info.feePercent ? `, and ${esc(BRAND)} takes ${esc(info.feePercent)}%` : ` and ${esc(BRAND)} takes nothing`}.`;
+  if (info.refusal) return `<details>${sum('Take payments', 'Pro')}${test}${p(`Sell things in your app, with the money paid to your own bank account. ${esc(info.refusal)}. <a href="/plans">See Pro</a>`)}</details>`;
+  if (!info.on) {
+    const country = info.linked ? '' : `<label class="meta">Where you or your business is based <select name="country">${Object.entries(COUNTRIES).map(([c, n]) => `<option value="${c}">${esc(n)}</option>`).join('')}</select></label>`;
+    return `<details>${sum('Take payments', 'off')}${test}${p(`Sell things in your app. Buyers pay you, not ${esc(BRAND)}: the money goes to your own Stripe account, then to your bank at the end of each month. ${fees} You are the seller, so tax and refunds are yours to handle.`)}
+${mine ? btn('start', info.linked ? 'Turn on for this app' : 'Set up payments', country) : p(`Only ${esc(app.createdBy)} can turn this on, because the money goes to them.`)}</details>`;
+  }
+  const off = btn('stop', 'Turn off for this app', '', 'ghost small');
+  if (!info.ready) return `<details open>${sum('Take payments', 'finish setting up')}${test}${p('Stripe still needs to check who you are and where to send the money. Until then this app can\'t take payments.')}${mine ? btn('continue', 'Continue with Stripe') : ''}${off}</details>`;
+  return `<details>${sum('Take payments', info.mode === 'test' ? 'on (test)' : 'on')}${test}${p(`This app can take payments. Ask your AI to add what you want to sell. ${fees} ${info.payouts === 'monthly' ? 'Stripe pays your bank on the last day of each month.' : 'Stripe pays your bank on its usual schedule, which you can change in your Stripe dashboard.'}`)}
+<p style="margin:10px 0 0"><a class="btn ghost" href="https://dashboard.stripe.com/${info.mode === 'test' ? 'test/' : ''}payments" target="_blank" rel="noopener">Sales and refunds in Stripe</a></p>${off}</details>`;
+}
+
 // Paths of the app that skip sign-in, for callers that can't sign in.
 function openSection(app, { user, canManage }) {
   const o = app.open?.paths?.length ? app.open : null;
@@ -678,7 +704,7 @@ export function chatLink(app, cfg) {
   return `https://claude.ai/new?q=${encodeURIComponent(connectorPrompt(app, { cfg }))}`;
 }
 
-function appCard(app, { user, cfg, live, perms, review, profile, storageReady, connected = false, refCode, limitsOf, isOver, domainInfo = null, androidInfo = null, readOnly = false, health = null, targets = [], messages = null }) {
+function appCard(app, { user, cfg, live, perms, review, profile, storageReady, connected = false, refCode, limitsOf, isOver, domainInfo = null, androidInfo = null, payInfo = null, readOnly = false, health = null, targets = [], messages = null }) {
   const canManage = perms ? perms.canManage(app) : user.isAdmin || app.createdBy === user.email;
   const canEdit = perms ? perms.canEdit(app) : canManage;
   const linked = !!(profile?.verified && profile.githubUser);
@@ -719,6 +745,7 @@ function appCard(app, { user, cfg, live, perms, review, profile, storageReady, c
     set ? storageSection(app, { user, canManage, storageReady }) : '',
     set && (!lim || lim.openPaths) ? openSection(app, { user, canManage }) : '',
     set && canManage && PUBLIC_APPS ? domainSection(app, { user, lim, domainInfo, targets }) : '',
+    set && canManage ? paymentsSection(app, { user, info: payInfo }) : '',
     set && canManage ? androidSection(app, { user, cfg, planLimits, androidInfo }) : '',
     user.isAdmin ? removeSection(app, { user }) : '',
   ].join('');
@@ -844,13 +871,13 @@ ${askTerms ? `${termsChanged ? '<p><b>Our terms have changed.</b> Please agree t
   });
 }
 
-export function homePage({ messages = {}, user, cfg, apps, live, error, notice, form = {}, missing = [], profile = {}, waiting = [], perms, reviews = {}, storageReady = false, connector = null, plan = null, upsell = null, refCode = '', limitsOf = null, allowance = null, isOver = null, domainInfo = null, androidInfo = null, myTickets = [], readOnly = false, health = null }) {
+export function homePage({ messages = {}, paymentsInfo = {}, user, cfg, apps, live, error, notice, form = {}, missing = [], profile = {}, waiting = [], perms, reviews = {}, storageReady = false, connector = null, plan = null, upsell = null, refCode = '', limitsOf = null, allowance = null, isOver = null, domainInfo = null, androidInfo = null, myTickets = [], readOnly = false, health = null }) {
   const busy = apps.some((a) => ['queued', 'provisioning', 'building', 'checking'].includes(a.status));
   const mine = apps.filter((a) => a.createdBy === user.email);
   const editing = apps.filter((a) => a.createdBy !== user.email && (a.editors || []).some((e) => e.email === user.email));
   const others = apps.filter((a) => a.createdBy !== user.email && !editing.includes(a));
   const connected = !!connector?.connections?.length;
-  const card = (a) => appCard(a, { user, cfg, live: live[a.slug], perms, review: reviews[a.slug], profile, storageReady, connected, refCode, limitsOf, isOver, domainInfo, androidInfo, readOnly, health: health?.apps[a.slug], targets: apps, messages: messages[a.slug] });
+  const card = (a) => appCard(a, { user, cfg, live: live[a.slug], perms, review: reviews[a.slug], profile, storageReady, connected, refCode, limitsOf, isOver, domainInfo, androidInfo, payInfo: paymentsInfo[a.slug], readOnly, health: health?.apps[a.slug], targets: apps, messages: messages[a.slug] });
   const mayCreate = cfg.githubOptional || (profile.verified && profile.githubUser) || user.isAdmin;
   const planName = plan?.id ? plan.id.charAt(0).toUpperCase() + plan.id.slice(1) : '';
   return layout({
@@ -1164,7 +1191,7 @@ function planCards(plans, { action, chosen, cta = 'Choose' }) {
 <h3>${esc(planName(p))}</h3>
 ${p.description ? `<p class="plan-desc">${esc(p.description)}</p>` : ''}
 <div class="price">${money(p) ? `${esc(money(p))}<small>${esc(per(p))}</small>` : '<small>Price shown at checkout</small>'}</div>
-<ul><li>Up to <b>${esc(p.maxApps)}</b> app${p.maxApps === 1 ? '' : 's'}</li>${p.limits ? `<li><b>${esc(size(p.limits.memoryMb))}</b> memory${p.limits.cpus ? ` and ${esc(p.limits.cpus)} CPU` : ''} for each app</li><li><b>${esc(size(p.limits.storageMb))}</b> database for each app</li>${p.limits.buildsPerDay != null ? `<li>${esc(p.limits.buildsPerDay)} builds a day${p.limits.priority > 0 && p.limits.priority === top ? ', first in the build queue' : ''}</li>` : ''}<li>${p.limits.badge ? `A small grey "Built with ${esc(BRAND)}" line at the top of your apps` : '<b>No "Built with" line</b> on your apps'}</li>${p.limits.requestsPerMonth != null ? `<li>${esc(p.limits.requestsPerMonth.toLocaleString('en-GB'))} requests a month for each app</li>` : ''}<li>${p.limits.sleepAfterMinutes != null ? `Apps sleep after ${esc(p.limits.sleepAfterMinutes)} minutes with no visitors, and wake on the next visit` : '<b>Always on</b>: apps never sleep'}</li>${p.limits.customDomains ? '<li><b>Your own domain</b> for each app</li>' : ''}${ANDROID && p.limits.androidBuildsPerDay !== 0 ? '<li><b>Android app</b> (APK) of each app</li>' : ''}${p.limits.publicApps ? '<li>Take payments: Stripe webhooks work on public apps</li>' : ''}${p.limits.openPaths ? '<li>Connectors and webhooks on sign-in apps too</li>' : ''}${p.id === 'pro' ? '<li><b>Health monitor</b> for the server and your apps</li>' : ''}${p.limits.supportHours != null ? `<li>Support replies within ${p.limits.supportHours % 24 === 0 ? `${esc(p.limits.supportHours / 24)} day${p.limits.supportHours === 24 ? '' : 's'}` : `${esc(p.limits.supportHours)} hours`}</li>` : ''}` : ''}<li>Own web address with HTTPS</li><li>Sign-in built in, or public</li><li>Private code repo for each app</li><li>Build with Claude or ChatGPT (OpenAI), through an MCP connector</li></ul>
+<ul><li>Up to <b>${esc(p.maxApps)}</b> app${p.maxApps === 1 ? '' : 's'}</li>${p.limits ? `<li><b>${esc(size(p.limits.memoryMb))}</b> memory${p.limits.cpus ? ` and ${esc(p.limits.cpus)} CPU` : ''} for each app</li><li><b>${esc(size(p.limits.storageMb))}</b> database for each app</li>${p.limits.buildsPerDay != null ? `<li>${esc(p.limits.buildsPerDay)} builds a day${p.limits.priority > 0 && p.limits.priority === top ? ', first in the build queue' : ''}</li>` : ''}<li>${p.limits.badge ? `A small grey "Built with ${esc(BRAND)}" line at the top of your apps` : '<b>No "Built with" line</b> on your apps'}</li>${p.limits.requestsPerMonth != null ? `<li>${esc(p.limits.requestsPerMonth.toLocaleString('en-GB'))} requests a month for each app</li>` : ''}<li>${p.limits.sleepAfterMinutes != null ? `Apps sleep after ${esc(p.limits.sleepAfterMinutes)} minutes with no visitors, and wake on the next visit` : '<b>Always on</b>: apps never sleep'}</li>${p.limits.customDomains ? '<li><b>Your own domain</b> for each app</li>' : ''}${ANDROID && p.limits.androidBuildsPerDay !== 0 ? '<li><b>Android app</b> (APK) of each app</li>' : ''}${p.limits.publicApps ? '<li>Take payments: Stripe webhooks work on public apps</li>' : ''}${PAYMENTS && p.limits.appPayments ? '<li><b>Built-in payments</b>, paid to your own bank</li>' : ''}${p.limits.openPaths ? '<li>Connectors and webhooks on sign-in apps too</li>' : ''}${p.id === 'pro' ? '<li><b>Health monitor</b> for the server and your apps</li>' : ''}${p.limits.supportHours != null ? `<li>Support replies within ${p.limits.supportHours % 24 === 0 ? `${esc(p.limits.supportHours / 24)} day${p.limits.supportHours === 24 ? '' : 's'}` : `${esc(p.limits.supportHours)} hours`}</li>` : ''}` : ''}<li>Own web address with HTTPS</li><li>Sign-in built in, or public</li><li>Private code repo for each app</li><li>Build with Claude or ChatGPT (OpenAI), through an MCP connector</li></ul>
 <a class="btn${featured ? '' : ' ghost'}" href="${esc(action(p))}">${esc(cta)} ${esc(planName(p))}</a></div>`;
   }).join('');
 }
@@ -1240,6 +1267,7 @@ function compareTable(plans, trial) {
     ['Your own domain', (c) => yes(c.l.customDomains)],
     ['Webhooks on public apps (Stripe and others)', (c) => yes(c.l.publicApps)],
     ['Connectors and webhooks on sign-in apps', (c) => yes(c.l.openPaths)],
+    ...(PAYMENTS ? [['Built-in payments, paid to your bank', (c) => yes(c.l.appPayments)]] : []),
     ...(ANDROID ? [['Android app builds a day', (c) => (c.l.androidBuildsPerDay === 0 ? '✗' : num(c.l.androidBuildsPerDay))]] : []),
     ['Health monitor', (c) => yes(c.id === 'pro')],
   ];
