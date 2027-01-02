@@ -35,7 +35,7 @@ export const FIELDS = [
   { key: 'publicApps', label: 'Public apps', kind: 'bool', help: 'May make an app open to anyone on the web.' },
   { key: 'customDomains', label: 'Own web address', kind: 'bool', help: 'May put an app on a domain the customer owns (app.theirname.com).' },
   { key: 'openPaths', label: 'Connectors and webhooks on sign-in apps', kind: 'bool', help: 'May have paths opened without sign-in (an admin still opens them). Public apps take webhooks on every plan.' },
-  { key: 'appPayments', label: 'Built-in payments', kind: 'bool', help: 'May sell things in an app, paid to the owner\'s own bank through Stripe (only where PAYMENTS_STRIPE_KEY is set).' },
+  { key: 'appPayments', label: 'Built-in payments', kind: 'bool', help: 'May sell things in an app, paid to the owner\'s own bank through Stripe (once payments are switched on, on the Admin page).' },
 ];
 
 export const BUILTIN = {

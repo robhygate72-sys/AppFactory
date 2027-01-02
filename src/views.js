@@ -13,7 +13,8 @@ let HEADER_BRAND = 'eWATER';
 let LEGAL = false;
 // Android apps are on offer (DIGITALOCEAN_TOKEN is set): the plans mention them.
 let ANDROID = false;
-let PAYMENTS = false; // built-in payments, once they are live for everyone
+let PAYMENTS = false; // built-in payments, once they are on for everyone
+export function showPayments(on) { PAYMENTS = !!on; }
 // The "Get help" button on every page needs the settings (for the connector's address).
 let HELP_CFG = null;
 export function setBrand(cfg) {
@@ -27,7 +28,6 @@ export function setBrand(cfg) {
   PUBLIC_APPS = !!cfg.publicApps;
   LEGAL = !!cfg.requireTerms;
   ANDROID = !!cfg.digitalOceanToken;
-  PAYMENTS = !!cfg.paymentsStripeKey && !/^(sk|rk)_test_/.test(cfg.paymentsStripeKey);
 }
 
 const legalLinks = () => (LEGAL ? DOCS.map(([slug, title]) => `<a href="/${slug}">${esc(title)}</a>`).join(' · ') : '');
@@ -1097,7 +1097,19 @@ ${people.length ? people.map(card).join('') : '<p class="meta">Nobody yet.</p>'}
   });
 }
 
-export function adminPage({ user, cfg, missing, checks }) {
+// The switch for payments in apps (src/payments.js).
+function paymentsRow(s, user) {
+  if (!s?.configured) return 'Off: App Factory has no Stripe key.';
+  const now = { off: '<span class="pill">Off</span>', admins: '<span class="pill warn">On for admins\' own apps only</span>', all: '<span class="pill ok">On for everyone on Pro</span>' }[s.audience];
+  const opt = (v, label) => `<option value="${v}"${s.audience === v ? ' selected' : ''}>${label}</option>`;
+  return `<div id="payments">${now} ${s.mode === 'test' ? 'Stripe test mode: no real money.' : 'Real money, through Stripe.'}</div>
+<div class="meta">${s.audience !== 'off' && !s.webhook ? '<span class="pill bad">No webhook</span> Save again to set it up. ' : ''}${s.webhook ? 'Stripe webhook set up. ' : ''}${esc(BRAND)} takes ${s.feePercent ? `${esc(s.feePercent)}% of each sale` : 'no cut'}.${s.by ? ` Last changed by ${esc(s.by)}, ${when(s.at)}.` : ''}</div>
+<form method="post" action="/admin/payments" style="margin-top:8px"><input type="hidden" name="csrf" value="${esc(user.csrf)}">
+<select name="audience" aria-label="Who can take payments">${opt('off', 'Off')}${opt('admins', 'On for my own apps only (admins)')}${s.mode === 'test' ? '' : opt('all', 'On for everyone on Pro')}</select> <button class="small">Save</button></form>
+<div class="meta" style="margin-top:6px">Turn on <a href="https://dashboard.stripe.com/connect" target="_blank" rel="noopener">Connect in Stripe</a> first. App Factory sets up the webhook itself. Start with your own apps, buy something and refund it, then open it to everyone.</div>`;
+}
+
+export function adminPage({ user, cfg, missing, checks, payments = null, notice = null, error = null }) {
   const row = (k, v) => `<tr><th>${esc(k)}</th><td>${v}</td></tr>`;
   const list = (items, configured) =>
     Array.isArray(items)
@@ -1106,7 +1118,7 @@ export function adminPage({ user, cfg, missing, checks }) {
   return layout({
     title: 'Admin',
     user,
-    body: `<h1>Setup check</h1><p class="lead">What App Factory can see. Copy UUIDs into its settings in Coolify if more than one is listed.</p>
+    body: `<h1>Setup check</h1>${error ? `<div class="err">${esc(error)}</div>` : ""}${notice ? `<div class="note">${esc(notice)}</div>` : ""}<p class="lead">What App Factory can see. Copy UUIDs into its settings in Coolify if more than one is listed.</p>
 <p><a class="btn ghost" href="/admin/users">People signed in</a> <a class="btn ghost" href="/admin/guidance">Guardrails and templates</a> <a class="btn ghost" href="/admin/limits">Plans, limits and capacity</a></p>
 ${missing.length ? `<div class="err">Missing settings: ${missing.map(esc).join(', ')}</div>` : '<div class="note">All required settings are present.</div>'}
 <div class="card"><table>
@@ -1134,6 +1146,7 @@ ${row('App protection', (checks.protection || []).length ? checks.protection.map
     return `<div>${ok ? '<span class="pill ok">Protected</span>' : `<span class="pill bad">Not protected</span>`} <b>${esc(a.slug)}</b>${ok ? '' : ` — ${why}. Tap Redeploy on the app to fix.`}</div>${open}`;
   }).join('') : '<span class="meta">No apps yet.</span>')}
 ${row('Shared storage', storageRow(checks.storage))}
+${payments ? row('Payments in apps', paymentsRow(payments, user)) : ''}
 ${row('Domain names', domainsRow(checks.domains))}
 ${row('Android apps', androidRow(checks.android))}
 ${checks.legal ? row('Terms', `Version <code>${esc(checks.legal.version)}</code>: ${esc(checks.legal.accepted)} of ${esc(checks.legal.people)} people have agreed. ${checks.legal.missing.length ? `<span class="meta">Not set yet: ${checks.legal.missing.map(esc).join(', ')}.</span>` : 'All of HyTech\'s details are filled in.'} <a href="/terms">Read them</a>`) : ''}

@@ -162,16 +162,16 @@ The apps and the database are on one server, so the off-server backup is the onl
 
 ## Payments in apps
 
-An app on Pro can sell things, and the money goes to its owner's bank. App Factory never holds it. Off unless `PAYMENTS_STRIPE_KEY` is set.
+An app on Pro can sell things, and the money goes to its owner's bank. App Factory never holds it. An admin switches it on at `/admin`, under **Payments in apps**: off, admins' own apps only, or everyone on Pro.
 
 - **Linking**: the owner taps **Take payments** on the app's card. Stripe Connect gives them their own Stripe account (one for all their apps), checks who they are and takes their bank details. Stripe collects its fees from them and carries the risk of losses; they are the seller, so tax and refunds are theirs.
 - **Selling**: the app asks `POST /api/payments/checkout` for a Stripe payment page, using its own `AF_PAYMENTS_KEY`. It never has a Stripe key. `get_app` tells the AI building the app how.
 - **Being told**: Stripe's events come to `/stripe/connect-webhook`. App Factory passes on the payment's id to the app at `POST /af/payments`, waking it first if it is asleep, and Stripe sends the event again until the app has it (for up to a day). The app then looks the payment up.
 - **Payouts**: on the last day of each month. If Stripe refuses that setting, its usual schedule applies and the card says so.
 - **App Factory's cut**: `PAYMENTS_FEE_PERCENT`, none by default.
-- **Test mode**: with an `sk_test_` key no real money moves, and only apps owned by `ADMIN_EMAILS` can use it. Test and live accounts are kept apart, so going live means setting the live key and its webhook secret, then turning payments on again for each app.
+- **Which Stripe key**: the one plans use, unless `PAYMENTS_STRIPE_KEY` gives it its own. With an `sk_test_` key there, no real money moves and only apps owned by `ADMIN_EMAILS` can use it. Test and live are kept apart.
 
-To set up: turn on Connect in Stripe, add a webhook for **events on connected accounts** to `<PUBLIC_URL>/stripe/connect-webhook` with `checkout.session.completed`, `checkout.session.async_payment_succeeded` and `charge.refunded`, and put the key and the webhook's signing secret in the settings.
+To set up: turn on [Connect](https://dashboard.stripe.com/connect) in Stripe, then choose **On for my own apps only** at `/admin`. App Factory makes its own webhook in Stripe (events on connected accounts) and keeps its secret in `payments.json` in `DATA_DIR`. Buy something, refund it, then switch it on for everyone. Switched off, no new sales can start, but earlier ones can still be looked up and refunded.
 
 ## Open paths: Claude connectors and other callers that can't sign in
 
