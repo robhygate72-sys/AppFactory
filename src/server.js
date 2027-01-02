@@ -31,6 +31,7 @@ import { createAppFetch } from './appfetch.js';
 import { createMailer } from './mailer.js';
 import { createDiscussions } from './discussions.js';
 import { createDomains } from './domains.js';
+import { createPayments } from './payments.js';
 import { createAndroid, MAX_APK_BYTES } from './android.js';
 import { VERSION } from './version.js';
 import { createHealth, forPerson, limitToMb } from './health.js';
@@ -190,6 +191,11 @@ export function createApp(cfg = loadConfig(), deps = {}) {
   // (The plan's own number comes from src/limits.js: built in for Starter and Pro,
   // changeable on /admin/limits.)
   // The free plan has ended: they can look and upgrade, but nothing can be changed.
+  const payments = createPayments({
+    cfg, registry, limits, coolify, log: deps.log || console,
+    ops: { wake: (a) => ops.wake(a), redeploy: (a) => ops.redeploy(a) },
+    ...(deps.paymentsFetch ? { fetchImpl: deps.paymentsFetch } : {}), ...(deps.paymentsAppFetch ? { appFetch: deps.paymentsAppFetch } : {}),
+  });
   const isReadOnly = (email) => !cfg.adminEmails.includes(String(email || '').toLowerCase()) && !!limits.forEmail(email).readOnly;
   const READ_ONLY_MSG = 'Your free plan has ended, so changes are switched off. Your app stays online. Upgrade to change it again.';
   const maxApps = (user) => (user.isAdmin ? null : limits.forEmail(user.email).apps);
@@ -302,8 +308,10 @@ export function createApp(cfg = loadConfig(), deps = {}) {
     const domainInfo = domains.enabled() ? { mayBuy: (a) => domains.mayBuy(a, user), current: (a) => domains.current(a), search: domainSearch } : null;
     await android.ready;
     const androidInfo = android.enabled() ? { status: (a) => android.status(a), refusal: (a) => android.refusal(a) } : null;
+    const paymentsInfo = {};
+    if (payments.enabled()) for (const a of apps.filter((x) => editors.canManage(x, user))) paymentsInfo[a.slug] = await payments.status(a);
     const healthView = seesHealth(user) ? await healthFor(user, apps) : null;
-    send(res, status, homePage({ messages, health: healthView, androidInfo, myTickets: tickets.list({ status: 'all', email: user.email, limit: 10 }), domainInfo, isOver: (a) => billing.enabled() && limits.overRequests(a), refCode: cfg.publicApps ? refCodeOf(user.email) : '', limitsOf: (a) => limits.forApp(a), allowance, upsell, user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo, plan, readOnly }));
+    send(res, status, homePage({ messages, health: healthView, androidInfo, paymentsInfo, myTickets: tickets.list({ status: 'all', email: user.email, limit: 10 }), domainInfo, isOver: (a) => billing.enabled() && limits.overRequests(a), refCode: cfg.publicApps ? refCodeOf(user.email) : '', limitsOf: (a) => limits.forApp(a), allowance, upsell, user, cfg, apps, live, error, notice, form: { githubUser: profile.githubUser, ...form }, missing: missingSettings(cfg), profile, waiting, perms, reviews, storageReady: databases.configured(), connector: connectorInfo, plan, readOnly }));
   }
 
   // The actions behind the website's buttons, shared with the connector (src/mcp.js).
@@ -531,6 +539,8 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       refusal: (app) => android.refusal(app),
     },
     wake: (app) => { service.wake(app).catch(() => {}); },
+    // Payments in the apps themselves (src/payments.js).
+    payments: { describe: (app) => payments.describe(app) },
     async setAccess(app, user, mode, emailsText) {
       const parsed = parseAccess(String(mode || ''), emailsText, cfg);
       if (parsed.error) return { error: `${app.name}: ${parsed.error}` };
@@ -1019,6 +1029,24 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       return res.end(status === 200 ? 'ok' : 'refused');
     }
 
+    // Payments in the apps people build: Stripe's events from linked accounts (signed), and the
+    // apps' own calls (each with its own key). No session on either.
+    if (p === '/stripe/connect-webhook' && req.method === 'POST') {
+      let raw = '';
+      try { raw = await readBody(req, 512 * 1024); } catch { res.writeHead(413); return res.end(); }
+      const status = await payments.webhook(raw, req.headers['stripe-signature']);
+      res.writeHead(status, { 'content-type': 'text/plain' });
+      return res.end(status === 200 ? 'ok' : 'refused');
+    }
+    if (p.startsWith('/api/payments/')) {
+      const r = await payments.handle(req.method, p.slice('/api/payments'.length), req.headers.authorization, async () => {
+        const text = await readBody(req, 32 * 1024);
+        try { return JSON.parse(text); } catch { throw Object.assign(new Error('Send JSON.'), { status: 400 }); }
+      });
+      res.writeHead(r.status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+      return res.end(JSON.stringify(r.body));
+    }
+
     // --- sign-in ---
     // Traefik asks this about every request to every app (the eWATER sign-in gate).
     if (p === '/_gate/verify') return gate.verify(req, res);
@@ -1359,6 +1387,35 @@ export function createApp(cfg = loadConfig(), deps = {}) {
         return renderHome(res, user, { notice: `Thank you. ${done.domain} is being registered and pointed at your app. It usually works within a few minutes; refresh this page to see.` });
       } catch (e) {
         return renderHome(res, user, { error: `${e.message}. If you were charged, your domain appears on the app within a few minutes.`, status: 502 });
+      }
+    }
+
+    // Take payments in the app: link the owner's Stripe account, or stop.
+    const pm = p.match(/^\/apps\/([a-z0-9-]+)\/payments$/);
+    if (pm && req.method === 'POST' && payments.enabled()) {
+      const app = await ownedApp(res, user, pm[1], 'manage');
+      if (!app) return;
+      try {
+        if (form.do === 'stop') { await payments.stop(app); return redirect(res, `/#app-${app.slug}`); }
+        if (form.do === 'start' && provisioner.isRunning(app.slug)) return renderHome(res, user, { error: `${app.name}: a build or check is running. Try again when it has finished.`, status: 400 });
+        const to = await payments.start(app, user, form.country);
+        if (to) return redirect(res, to);
+        return renderHome(res, user, { notice: `${app.name} can take payments. Ask your AI to add what you want to sell.` });
+      } catch (e) {
+        return renderHome(res, user, { error: e.message, status: e.status || 502 });
+      }
+    }
+    // Back from Stripe's form (return), or its link had run out (continue).
+    const pr = p.match(/^\/payments\/(return|continue)$/);
+    if (pr && req.method === 'GET' && payments.enabled()) {
+      const app = await registry.get(String(url.searchParams.get('app') || ''));
+      if (!app || app.createdBy !== user.email) return redirect(res, '/');
+      try {
+        if (pr[1] === 'continue') return redirect(res, (await payments.continueUrl(app, user)) || '/');
+        const a = await payments.refreshAccount(user.email);
+        return renderHome(res, user, { notice: a?.ready ? `${app.name} can take payments. Ask your AI to add what you want to sell.` : `Thank you. Stripe is checking your details, or needs something more. "Take payments" on ${app.name} shows where it stands.` });
+      } catch (e) {
+        return renderHome(res, user, { error: `${app.name}: ${e.message}`, status: 502 });
       }
     }
 

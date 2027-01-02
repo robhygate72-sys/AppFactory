@@ -22,7 +22,7 @@ const MAX_LOG_CHARS = 20000;
 const CALLS_PER_MINUTE = 120;
 
 export const ENV_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
-export const ENV_RESERVED = (k) => ['DATABASE_URL', 'PORT', 'HOST', 'HOSTNAME', 'AF_IDENTITY_SECRET'].includes(k) || /^(COOLIFY_|SOURCE_|NIXPACKS_)/.test(k);
+export const ENV_RESERVED = (k) => ['DATABASE_URL', 'PORT', 'HOST', 'HOSTNAME', 'AF_IDENTITY_SECRET', 'AF_PAYMENTS_KEY', 'AF_PAYMENTS_URL'].includes(k) || /^(COOLIFY_|SOURCE_|NIXPACKS_)/.test(k);
 
 class ToolError extends Error {}
 const fail = (message) => { throw new ToolError(message); };
@@ -566,6 +566,7 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
       if (app.quota?.storageOver) out.database = 'Read-only: it is over the space its plan allows. Remove data, or the owner moves to a bigger plan.';
       const l = ops.limits?.forApp(app);
       if (l?.kind === 'plan') out.plan_limits = planSummary(l, app.createdBy);
+      out.payments = await ops.payments?.describe(app);
       if (app.createdBy === user.email) out.free_plan = await freePlan(user.email);
       if (app.status === 'queued' && app.checkNote) out.note = `${app.checkNote}. Builds run one at a time; ask again in a minute.`;
       if (editors.canEdit(app, user)) {

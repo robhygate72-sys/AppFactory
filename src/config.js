@@ -36,6 +36,11 @@ export function loadConfig(env = process.env) {
     // Paid plans (src/billing.js): off unless both are set.
     stripeSecretKey: env.STRIPE_SECRET_KEY || '',
     stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET || '',
+    // Payments in the apps people build (src/payments.js): off unless the key is set. Its own
+    // key, so it can be a test one while plans are charged for real.
+    paymentsStripeKey: (env.PAYMENTS_STRIPE_KEY || '').trim(),
+    paymentsWebhookSecret: (env.PAYMENTS_WEBHOOK_SECRET || '').trim(),
+    paymentsFeePercent: Math.min(50, Math.max(0, Number(env.PAYMENTS_FEE_PERCENT) || 0)), // App Factory's cut of each sale
     plans: env.PLANS || '', // "starter=price_123:3, pro=price_456:15" (plan=Stripe price:app limit)
     // The address that shows the sales home page (e.g. appfactory.build). Empty: none.
     // Emails to people added to an app (Resend, https://resend.com). Off when no key is set.
