@@ -165,7 +165,7 @@ export function createService({ cfg, registry, billing, limits, coolify, databas
             did(`${app.slug}: ${app.domain.host} ${l.customDomains ? 'connected' : 'disconnected (the plan no longer includes an own web address)'}`);
           }
           if (app.open?.paths?.length && !app.open.closed && !l.openPaths) {
-            app.open.closed = 'The owner\'s plan no longer includes connectors and webhooks';
+            app.open.closed = 'The owner\'s plan no longer includes connectors and webhooks on apps behind sign-in';
             changed = true;
             did(`${app.slug}: open paths closed, the ${l.plan} plan doesn't include them`);
           }

@@ -221,7 +221,7 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
     if (d.name === 'create_app' && cfg.publicApps) d.inputSchema.properties.who_can_open.enum = ['all', 'selected', 'owner', 'public'];
     if (d.name === 'set_access' && cfg.publicApps) {
       d.inputSchema.properties.mode.enum = ['all', 'selected', 'owner', 'public'];
-      d.description += ' "public" opens the app to anyone on the web, with no sign-in.';
+      d.description += ' "public" opens the app to anyone on the web, with no sign-in, and lets webhooks (Stripe, for example) reach it.';
     }
     return d;
   });
@@ -388,7 +388,9 @@ export function createConnector({ cfg, registry, github, coolify, provisioner, r
     return {
       name: l.plan, apps: l.apps, memory_per_app_mb: l.memoryMb, cpu_per_app: l.cpus, database_per_app_mb: l.storageMb, code_per_app_mb: l.repoMb,
       builds_a_day: l.buildsPerDay, android_apps: l.androidBuildsPerDay === 0 ? 'not on this plan (Pro has them)' : l.androidBuildsPerDay == null ? 'yes' : `yes, ${l.androidBuildsPerDay} builds a day`, builds_today: email ? ops.limits.buildsToday(email) : undefined, longest_build_minutes: l.buildMinutes,
-      requests_a_month_per_app: l.requestsPerMonth, sleeps_after_idle_minutes: l.sleepAfterMinutes, own_domain: !!l.customDomains, connectors_and_webhooks: !!l.openPaths,
+      requests_a_month_per_app: l.requestsPerMonth, sleeps_after_idle_minutes: l.sleepAfterMinutes, own_domain: !!l.customDomains,
+      ...(cfg.publicApps && l.publicApps ? { webhooks_on_public_apps: 'Yes. Anyone can call any path of a public app, so Stripe and other webhooks work with nothing to open. The app must check the signature on each one.' } : {}),
+      webhooks_and_connectors_on_sign_in_apps: l.openPaths ? 'Yes, on paths an App Factory admin opens' : 'Not on this plan (Pro has them). Only matters for apps that are not public.',
       built_with_line: l.badge ? 'A small grey "Built with" line is added at the top of every page of the app. It is added by App Factory outside the app, so the code can\'t remove it; a plan without it can.' : 'none',
     };
   }

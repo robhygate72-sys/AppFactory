@@ -1402,7 +1402,7 @@ export function createApp(cfg = loadConfig(), deps = {}) {
       const parsed = parseOpenPaths(form.paths);
       if (parsed.error) return renderHome(res, user, { error: `${app.name}: ${parsed.error}`, status: 400 });
       if (parsed.paths.length && !user.isAdmin) return sendError(res, user, 'Not allowed', 'Only an admin can open paths. Owners can close them.', 403);
-      if (parsed.paths.length && !limits.forApp(app).openPaths) return renderHome(res, user, { error: `${app.name}: its owner's plan doesn't include connectors and webhooks (paths open without sign-in). Pro does.`, status: 400 });
+      if (parsed.paths.length && !limits.forApp(app).openPaths) return renderHome(res, user, { error: `${app.name}: its owner's plan doesn't include paths open without sign-in. Pro does.${cfg.publicApps ? ' A public app doesn\'t need them: webhooks already reach it.' : ''}`, status: 400 });
       if (provisioner.isRunning(app.slug)) return renderHome(res, user, { error: `${app.name}: a build or check is running. Try again when it has finished.`, status: 400 });
       if (parsed.paths.length) {
         // Stored closed; the paths open once the app has passed its check.

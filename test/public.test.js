@@ -72,6 +72,15 @@ test('gate: a public app lets everyone in with blank identity; signed-in visitor
   assert.equal(r.status, 200);
   assert.equal(r.headers['x-auth-email'], '');
 
+  // A webhook (Stripe, say) is a POST from a machine with no sign-in: a public app gets it with
+  // no open paths, and an app behind sign-in does not.
+  const hook = { 'x-forwarded-method': 'POST', 'stripe-signature': 't=1,v1=abc' };
+  r = await ask(gate, host, '/stripe/webhook', hook);
+  assert.equal(r.status, 200);
+  assert.equal(r.headers['x-auth-email'], '');
+  r = await ask(gate, `private.${publicCfg.appsDomain}`, '/stripe/webhook', hook);
+  assert.notEqual(r.status, 200);
+
   // Signing in on purpose: /_af/login goes to App Factory's sign-in, then back to the page.
   r = await ask(gate, host, '/_af/login?rd=/basket');
   assert.equal(r.status, 302);

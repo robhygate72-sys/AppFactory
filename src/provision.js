@@ -45,6 +45,23 @@ function appBrief(app, cfg) {
   const publicNote = cfg.publicApps
     ? `\nThe owner can also make the app **public**: then anyone on the web can open it with no sign-in, and \`X-Auth-Email\` is empty unless the visitor chose to sign in at \`/_af/login\`. Write the app so it still works, and still protects anything private, when \`X-Auth-Email\` is empty.\n`
     : '';
+  // Payments and customer accounts only make sense where strangers can open the app.
+  const publicHooks = cfg.publicApps
+    ? `**If the app is public, none of this applies: webhooks already work, on every plan.** Any machine can call any path of a public app. The rest of this section is about apps behind sign-in.\n\n`
+    : '';
+  const selling = cfg.publicApps
+    ? `## Taking payments in a public app
+
+- Use Stripe Checkout, so card details never touch this app. Keep \`STRIPE_SECRET_KEY\` and \`STRIPE_WEBHOOK_SECRET\` in Secrets (\`request_secret\`), never in the repo or the chat.
+- Point the Stripe webhook at a path of your own, such as \`${app.url}/stripe/webhook\`. Anyone can call it, so check \`Stripe-Signature\` against the raw body before believing it, and answer 400 when it is wrong.
+- Stripe can send an event twice, or late. Record each event's id and make a repeat do nothing.
+- On plans where idle apps sleep, an event that arrives while the app is asleep gets a 503 and wakes it, and Stripe sends it again later. So also look the Checkout session up with Stripe when the buyer comes back, and give them what they bought then. Use the webhook as the back-up, and for refunds.
+- Keep orders in Shared storage (\`DATABASE_URL\`).
+- Buyers don't need an App Factory account, and shouldn't be asked to make one. Recognise them by the email they paid with: send a one-time sign-in link, and keep them signed in with a signed, HttpOnly cookie. This is the one exception to "don't build a login page".
+- Keep files people pay for in private storage outside this app (Cloudflare R2, for example), and give buyers links that expire.
+
+`
+    : '';
   return `# ${app.name}
 
 This file was written by ${org} App Factory when the app was created. Whichever AI is building this app (Claude, ChatGPT from OpenAI, or another): read it with CLAUDE.md before you start.
@@ -84,13 +101,13 @@ The app's own disk is wiped on every deploy, and anything kept in the browser is
 
 ## Callers that can't sign in (Claude connectors, webhooks)
 
-Claude's servers, and other machines, can't do a Google sign-in, so an MCP connector or webhook behind the gate won't work as it is. An App Factory admin can open named paths of this app, usually \`/mcp\` and \`/.well-known\`; the app's card in App Factory lists the ones that are open. Nothing in this repo can open a path.
+${publicHooks}Claude's servers, and other machines, can't do a Google sign-in, so an MCP connector or webhook behind the gate won't work as it is. An App Factory admin can open named paths of this app, usually \`/mcp\` and \`/.well-known\`; the app's card in App Factory lists the ones that are open. Nothing in this repo can open a path.
 
 - Requests to an open path arrive with no sign-in and with \`X-Auth-Email\` empty. Your code must check their credentials itself (for an MCP connector, an OAuth bearer token) and answer 401 with a \`WWW-Authenticate\` header when they are missing or wrong.
 - App Factory checks this on every deploy it runs: an open path (other than \`/.well-known\`) that answers a request with no credentials with a success is closed again.
 - Keep pages a person opens in a browser, such as an OAuth \`/authorize\` screen, on paths that are not open. They then stay behind sign-in and get \`X-Auth-Email\`.
 
-## Limits, and the "Built with" line
+${selling}## Limits, and the "Built with" line
 
 The app runs with the memory, processor time, database space and builds a day that its owner's plan gives it (through the App Factory connector, \`get_app\` lists them as \`plan_limits\`). Keep it light: a small server, no large files in the repo, no data kept in memory that belongs in the database. An app that uses more memory than its plan allows is restarted.
 

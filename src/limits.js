@@ -34,7 +34,7 @@ export const FIELDS = [
   { key: 'badge', label: '"Built with" line', kind: 'bool', help: 'Shows a small grey "Built with" line at the top of every page of the app.' },
   { key: 'publicApps', label: 'Public apps', kind: 'bool', help: 'May make an app open to anyone on the web.' },
   { key: 'customDomains', label: 'Own web address', kind: 'bool', help: 'May put an app on a domain the customer owns (app.theirname.com).' },
-  { key: 'openPaths', label: 'Connectors and webhooks', kind: 'bool', help: 'May have paths opened without sign-in (an admin still opens them).' },
+  { key: 'openPaths', label: 'Connectors and webhooks on sign-in apps', kind: 'bool', help: 'May have paths opened without sign-in (an admin still opens them). Public apps take webhooks on every plan.' },
 ];
 
 export const BUILTIN = {
