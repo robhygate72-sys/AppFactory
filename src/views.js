@@ -1223,9 +1223,9 @@ export function landingPage({ cfg, plans = [], ref = '', trial = null }) {
   const icon = cfg.siteIcon ? '/icon.svg' : '';
   const db = !!cfg.databaseAdminUrl;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${name}: the app you keep wishing you had, built today</title>
-<meta name="description" content="Turn the spreadsheet, the paper form or the Friday chore into an app your team opens on any phone. Describe it in a sentence; Claude or ChatGPT builds it, and it's live today. No developer, no waiting.">
-<meta property="og:title" content="${name}: the app you keep wishing you had, built today"><meta property="og:description" content="Describe it in a sentence; your AI builds it and it's live today. Get hours back every week and run things your way."><meta property="og:type" content="website"><meta property="og:url" content="https://${esc(cfg.marketingHost || '')}/">
+<title>${name}: vibe it together, ship it today</title>
+<meta name="description" content="Build apps and websites with the people you need. Marketing shapes the look, ops plugs in the data, your CEO drives the UX. One app, everyone on their own AI.">
+<meta property="og:title" content="${name}: vibe it together, ship it today"><meta property="og:description" content="Build apps and websites with the people you need. Marketing shapes the look, ops plugs in the data, your CEO drives the UX. One app, everyone on their own AI."><meta property="og:type" content="website"><meta property="og:url" content="https://${esc(cfg.marketingHost || '')}/">
 ${icon ? `<link rel="icon" href="${icon}" type="image/svg+xml"><link rel="alternate icon" href="/favicon.ico">` : ''}
 <style>
 :root{--navy:#0E1A2B;--navy2:#16263D;--amber:#FFB020;--amber-ink:#8A5A00;--ink:#0E1A2B;--muted:#4A5A6E;--line:#DDE5EA;--bg:#F3F5F8}
@@ -1274,8 +1274,8 @@ nav .btn{white-space:nowrap}
 <header class="hero"><div class="wrap">
 <nav><a class="brand" href="/">${icon ? `<img src="${icon}" alt="">` : ''}${name}</a><span class="sp"></span><a class="link" href="#start">Start</a><a class="link" href="#plans">Plans</a><a class="btn ghost" href="${esc(login)}">Sign in</a></nav>
 <div class="hero-grid"><div>
-<h1>The app you keep wishing you had.<br><em>Built today.</em></h1>
-<p class="lead">The spreadsheet you email round, the paper form, the job you redo by hand every Friday. Describe it in a sentence, and your AI turns it into a real app that you and your team open on any phone. No developer, no waiting list, no IT ticket.</p>
+<h1>Vibe it together.<br><em>Ship it today.</em></h1>
+<p class="lead">Build apps and websites with the people you need. Marketing nails the look and feel. Ops plugs in the right data. Your CEO drives the UI and UX. One app, everyone on their own AI. Collaboration has never been easier.</p>
 <div class="cta"><a class="btn" href="${esc(claudeAddLink(cfg))}" target="_blank" rel="noopener">Add to Claude</a><a class="btn" href="#start-chatgpt">Add to ChatGPT</a><a class="btn ghost" href="#start-codex">Codex or Claude Code</a></div>
 <p style="color:#C9D6E6;font-size:15px;margin:14px 0 0">${trial ? `Free for ${esc(trial.days)} days, no card. ` : ''}Connect it once, then just say what you want.</p>
 </div>
