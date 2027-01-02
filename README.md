@@ -86,7 +86,8 @@ App Factory is also an MCP server, at `<PUBLIC_URL>/mcp`. A person adds that add
 | `set_access`, `set_review`, `enable_storage` | Who can open the app, review before live, a database |
 | `list_changes`, `get_change` | With review on: every change waiting to go live, who made it, the files and lines it touches, and which changes touch the same files |
 | `update_change`, `combine_changes` | Merges the live version into a change, or one change into another. A clash comes back with both versions of each file; the AI sends the final version and the merge goes through |
-| `approve_change`, `reject_change` | Publishes a change (rolled back if it fails its checks), or takes it off the list with its commits kept |
+| `approve_change`, `reject_change` | Publishes a change (rolled back if it fails its checks), or takes it off the list with its commits kept and sends its maker the reason |
+| `list_messages`, `post_message` | The app's message board, and the comments on each waiting change |
 | `list_settings`, `set_setting` | Environment variables (names only are ever shown) |
 
 How it is kept safe:
@@ -200,6 +201,18 @@ Owners (and admins) can switch on **Review before live** for an app. Then:
 - **Approve & go live** builds exactly that commit and runs the usual checks. If it passes, it becomes the live version and `main` is moved to it; if it fails, the previous version is put back automatically. Commits pushed straight to `main` are never deployed; they're kept on a `rescued/main-…` branch.
 
 This works on GitHub's free plan: GitHub can't stop editors pushing to `main` on private repos without a paid plan for every editor, so App Factory controls what is deployed instead.
+
+## Messages between an app's people
+
+Every app, on every plan, has a message board for its owner and editors (admins can read and write too). People who can only open the app don't see it. With review on, each waiting change also has its own comments; they show on the board as well, marked with the change.
+
+- **On the website:** the **Messages** row on the app's card, and **Comment** beside each waiting change (`/apps/<app>/messages`, `?change=<branch>`).
+- **From an AI:** `list_messages` and `post_message`. `get_app` says when there are unread messages, and `get_change` includes a change's comments.
+- **Turned down:** the reason given to `reject_change` is put on the board and emailed to whoever made the change.
+- **Going live** ends a change's comments (and those of changes combined into it), because the branch is used again for the next change. They stay on the board.
+- **Email:** the others are emailed about a new message, at most once until they have read the board, or once a day. Only people who have joined are emailed.
+
+Kept in `DATA_DIR/discussions/<app>.json`, the newest 500 for each app, and deleted with the app. Someone whose free plan has ended can read but not write.
 
 ## Who can do what
 

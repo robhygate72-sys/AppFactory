@@ -13,6 +13,7 @@ HyTech is the controller of the personal data described here: data about AppFact
 | Plan, billing status, Stripe customer ID | Stripe | Take payment, apply your plan | Contract; legal duty (tax records) | 6 years after the last payment |
 | Domains bought, and the registrant record | You, Cloudflare | Register and renew domains | Contract | Life of the domain + 6 years |
 | Emails of editors and viewers you add | You | Let them sign in, email them an invitation | Our legitimate interest in running the service you asked for | Until removed from the app |
+| Messages and comments between an app's owner and editors | The people who write them | Show them to the people who work on the app, and email them | Contract | Until the app is removed (the newest 500 for each app) |
 | Sign-in, request and connector logs (IP address, time, app, path) | Our servers | Security, abuse prevention, limits, fixing faults | Legitimate interest | 90 days |
 | Reports of illegal content, and our decisions | Reporters, you | Handle reports, meet legal duties | Legal duty; legitimate interest | 6 years |
 | Share codes | Links you share | Count sign-ups from shares | Legitimate interest | 24 months |
